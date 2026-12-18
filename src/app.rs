@@ -1122,6 +1122,7 @@ impl NoteVibe {
                 self.choose(ui.ctx(), MenuItem::Ask, selection);
             } else {
                 self.status = Some(StatusMsg::info("Select text, then click the ink sprite to ask Copilot"));
+                self.focus_editor = true;
             }
         }
         if let Some(message) = &self.status {
