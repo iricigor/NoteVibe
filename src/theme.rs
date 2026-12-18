@@ -136,7 +136,7 @@ pub fn font_definitions() -> FontDefinitions {
 pub fn app_icon() -> egui::IconData {
     const SIZE: usize = 32;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+    for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let x = (i % SIZE) as f32 + 0.5;
         let y = (i / SIZE) as f32 + 0.5;
         if !((2.0..30.0).contains(&x) && (2.0..30.0).contains(&y)) {
@@ -150,7 +150,7 @@ pub fn app_icon() -> egui::IconData {
         } else {
             [0xE6, 0x33, 0x22, 255]
         };
-        pixel.copy_from_slice(&color);
+        *pixel = color;
     }
     egui::IconData {
         rgba,

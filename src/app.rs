@@ -172,7 +172,7 @@ impl EditorView {
 }
 
 fn editor_id(tab_id: u64) -> Id {
-    Id::new(("nv-editor", tab_id))
+    Id::unique(("nv-editor", tab_id))
 }
 
 fn cursor_range(range: &Range<usize>) -> CCursorRange {
@@ -803,7 +803,7 @@ impl NoteVibe {
             .frame(Frame::NONE.fill(WHITE))
             .show(ui, |ui| {
                 let bar = ui.max_rect();
-                let drag = ui.interact(bar, Id::new("nv-titlebar-drag"), Sense::click_and_drag());
+                let drag = ui.interact(bar, Id::unique("nv-titlebar-drag"), Sense::click_and_drag());
                 ui.painter()
                     .hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, HAIRLINE));
                 let buttons_w = if self.native_frame { 0.0 } else { WINDOW_BUTTON_W * 3.0 };
@@ -827,7 +827,7 @@ impl NoteVibe {
     fn draw_tabs(&self, ui: &mut Ui, bar: Rect, right: f32, actions: &mut Vec<TabAction>) {
         let painter = ui.painter().clone();
         let regular = FontId::proportional(13.0);
-        let strong = FontId::new(13.0, theme::semibold());
+        let strong = FontId::unique(13.0, theme::semibold());
         let more_font = FontId::proportional(12.5);
         let more_label =
             (!self.hidden.is_empty()).then(|| format!("\u{21ba} {} more", self.hidden.len()));
@@ -858,12 +858,12 @@ impl NoteVibe {
             let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(width, bar.height() - 1.0));
             x += width;
             let is_active = index == self.active;
-            let response = ui.interact(rect, Id::new(("nv-tab", tab.meta.id)), Sense::click());
+            let response = ui.interact(rect, Id::unique(("nv-tab", tab.meta.id)), Sense::click());
             let close_rect = Rect::from_center_size(
                 pos2(rect.right() - TAB_PAD / 2.0 - TAB_CLOSE_W / 2.0 + 2.0, rect.center().y),
                 vec2(18.0, 18.0),
             );
-            let close = ui.interact(close_rect, Id::new(("nv-tab-close", tab.meta.id)), Sense::click());
+            let close = ui.interact(close_rect, Id::unique(("nv-tab-close", tab.meta.id)), Sense::click());
             let hovered = response.hovered() || close.hovered();
             if response.clicked() && !is_active {
                 actions.push(TabAction::Activate(index));
@@ -914,7 +914,7 @@ impl NoteVibe {
         }
 
         let plus = Rect::from_min_size(pos2(x + 4.0, bar.top() + 5.0), vec2(30.0, bar.height() - 11.0));
-        let plus_response = ui.interact(plus, Id::new("nv-new-tab"), Sense::click());
+        let plus_response = ui.interact(plus, Id::unique("nv-new-tab"), Sense::click());
         if plus_response.hovered() {
             painter.rect_filled(plus, CornerRadius::same(4), HOVER);
         }
@@ -933,7 +933,7 @@ impl NoteVibe {
                 pos2(plus.right() + 6.0, bar.top() + 7.0),
                 vec2(galley.size().x + 16.0, bar.height() - 15.0),
             );
-            let response = ui.interact(rect, Id::new("nv-more-tabs"), Sense::click());
+            let response = ui.interact(rect, Id::unique("nv-more-tabs"), Sense::click());
             let color = if response.hovered() { INK } else { MUTED };
             if response.hovered() {
                 painter.rect_filled(rect, CornerRadius::same(4), HOVER);
@@ -968,7 +968,7 @@ impl NoteVibe {
         for (slot, kind) in buttons.into_iter().enumerate() {
             let left = bar.right() - WINDOW_BUTTON_W * (3 - slot) as f32;
             let rect = Rect::from_min_size(pos2(left, bar.top()), vec2(WINDOW_BUTTON_W, bar.height() - 1.0));
-            let response = ui.interact(rect, Id::new(("nv-window-button", slot)), Sense::click());
+            let response = ui.interact(rect, Id::unique(("nv-window-button", slot)), Sense::click());
             let hovered = response.hovered();
             let background = match (kind, hovered) {
                 (WindowButton::Close, true) => ACCENT,
@@ -1053,7 +1053,7 @@ impl NoteVibe {
                         label
                     }
                     Mode::Markdown => {
-                        let galley = painter.layout_no_wrap("Markdown".to_owned(), FontId::new(11.5, theme::semibold()), WHITE);
+                        let galley = painter.layout_no_wrap("Markdown".to_owned(), FontId::unique(11.5, theme::semibold()), WHITE);
                         let pill = Rect::from_min_size(pos2(x, y - 9.0), vec2(galley.size().x + 16.0, 18.0));
                         painter.rect_filled(pill, CornerRadius::same(9), ACCENT);
                         painter.galley(pill.center() - galley.size() / 2.0, galley, WHITE);
@@ -1067,7 +1067,7 @@ impl NoteVibe {
                         pill.union(text)
                     }
                 };
-                let mode = ui.interact(mode_rect.expand(3.0), Id::new("nv-mode"), Sense::click());
+                let mode = ui.interact(mode_rect.expand(3.0), Id::unique("nv-mode"), Sense::click());
                 if mode.hovered() {
                     painter.hline(mode_rect.x_range(), mode_rect.bottom() + 1.0, Stroke::new(1.0, FAINT));
                 }
@@ -1090,8 +1090,8 @@ impl NoteVibe {
 
                 let mark = Rect::from_min_size(pos2(bar.right() - 30.0, y - 9.0), vec2(18.0, 18.0));
                 painter.rect_filled(mark, CornerRadius::same(2), ACCENT);
-                painter.text(mark.center(), Align2::CENTER_CENTER, "AI", FontId::new(9.5, theme::bold()), WHITE);
-                let mark_response = ui.interact(mark.expand(2.0), Id::new("nv-ai-mark"), Sense::hover());
+                painter.text(mark.center(), Align2::CENTER_CENTER, "AI", FontId::unique(9.5, theme::bold()), WHITE);
+                let mark_response = ui.interact(mark.expand(2.0), Id::unique("nv-ai-mark"), Sense::hover());
                 mark_response.on_hover_text(self.ai_tooltip());
                 let mut right = mark.left() - 12.0;
                 if tab.meta.mode == Mode::Markdown {
@@ -1312,7 +1312,7 @@ impl NoteVibe {
     ) {
         let pos = popover_pos(view, anchor, vec2(380.0, 36.0));
         let mut chosen: Option<MenuItem> = None;
-        egui::Area::new(Id::new("nv-ai-menu"))
+        egui::Area::new(Id::unique("nv-ai-menu"))
             .order(Order::Foreground)
             .fixed_pos(pos)
             .fade_in(false)
@@ -1368,7 +1368,7 @@ impl NoteVibe {
         };
         let pos = popover_pos(view, anchor, vec2(440.0, 40.0));
         let mut submit = false;
-        egui::Area::new(Id::new("nv-ai-input"))
+        egui::Area::new(Id::unique("nv-ai-input"))
             .order(Order::Foreground)
             .fixed_pos(pos)
             .fade_in(false)
@@ -1385,7 +1385,7 @@ impl NoteVibe {
                             text_label(ui, label, FontId::proportional(13.5), MUTED);
                             ui.add_space(10.0);
                             let edit = egui::TextEdit::singleline(&mut input.text)
-                                .id(Id::new("nv-ai-input-text"))
+                                .id(Id::unique("nv-ai-input-text"))
                                 .frame(Frame::NONE)
                                 .font(FontId::proportional(13.5))
                                 .desired_width(width)
@@ -1434,7 +1434,7 @@ impl NoteVibe {
         let width = (view.viewport.width() * 0.7).clamp(300.0, 620.0);
         let pos = popover_pos(view, anchor, vec2(width + 28.0, 150.0));
         let (mut accept, mut copy, mut reject) = (false, false, false);
-        egui::Area::new(Id::new("nv-ai-review"))
+        egui::Area::new(Id::unique("nv-ai-review"))
             .order(Order::Foreground)
             .fixed_pos(pos)
             .fade_in(false)
@@ -1783,7 +1783,7 @@ fn elided(painter: &egui::Painter, text: &str, font: FontId, color: Color32, max
 /// A thin red bar running under the selection while Copilot works.
 fn draw_progress(ctx: &egui::Context, view: &EditorView, anchor: Rect) {
     let painter = ctx
-        .layer_painter(LayerId::new(Order::Foreground, Id::new("nv-ai-progress")))
+        .layer_painter(LayerId::unique(Order::Foreground, Id::unique("nv-ai-progress")))
         .with_clip_rect(view.viewport);
     let left = anchor.left();
     let width = anchor.width().max(160.0);
