@@ -1089,8 +1089,7 @@ impl NoteVibe {
                 }
 
                 let mark = Rect::from_min_size(pos2(bar.right() - 30.0, y - 9.0), vec2(18.0, 18.0));
-                painter.rect_filled(mark, CornerRadius::same(2), ACCENT);
-                painter.text(mark.center(), Align2::CENTER_CENTER, "AI", FontId::new(9.5, theme::bold()), WHITE);
+                painter.text(mark.center(), Align2::CENTER_CENTER, "\u{1f916}", FontId::proportional(18.0), INK);
                 let mark_response = ui.interact(mark.expand(2.0), Id::unique("nv-ai-mark"), Sense::hover());
                 mark_response.on_hover_text(self.ai_tooltip());
                 let mut right = mark.left() - 12.0;
