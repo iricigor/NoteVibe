@@ -9,6 +9,7 @@ mod ai;
 mod app;
 mod creds;
 mod doc;
+mod ink_sprite;
 mod markdown;
 mod startup;
 mod textio;

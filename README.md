@@ -14,6 +14,11 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
 - **Copilot on any selection.** Select text to get **Rewrite · Formal · Shorter · Translate ·
   Ask…**. The answer streams into a review card: **Accept** (Ctrl+Enter), **Copy** or **Reject**
   (Esc). An accepted change is undone in one step with Ctrl+Z.
+- **A quiet ink companion.** An ink-drop icon appears in the status bar after half a second.
+  Once you start editing, and at least one more second has passed, it wakes into a little
+  ink sprite. Click it to ask Copilot about selected text, with a brief acknowledgment
+  animation. Windows' animation-effects setting is respected; Copilot itself still loads
+  only when you submit an AI action.
 - **Swiss design.** White page, black Segoe UI text, one red accent and tabs in the title bar.
 
 ## Copilot

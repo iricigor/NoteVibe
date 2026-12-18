@@ -16,6 +16,7 @@ use eframe::egui::{
 
 use crate::ai::{self, Action};
 use crate::doc::{self, AiUndo, Mode, Session, Tab, TabMeta};
+use crate::ink_sprite::InkSprite;
 use crate::markdown;
 use crate::startup::{self, Milestones};
 use crate::textio;
@@ -206,6 +207,7 @@ pub struct NoteVibe {
     next_request: u64,
     selection: Option<Selection>,
     input: Option<PromptInput>,
+    ink_sprite: InkSprite,
 
     focus_editor: bool,
     edge: Option<(ResizeDirection, CursorIcon)>,
@@ -256,6 +258,7 @@ impl NoteVibe {
             next_request: 0,
             selection: None,
             input: None,
+            ink_sprite: InkSprite::default(),
             focus_editor: true,
             edge: None,
             status: None,
@@ -1030,6 +1033,7 @@ impl NoteVibe {
 
     fn status_bar(&mut self, ui: &mut Ui) {
         let mut toggle = false;
+        let mut ask = false;
         egui::Panel::bottom("nv-status")
             .exact_size(STATUS_H)
             .show_separator_line(false)
@@ -1088,10 +1092,11 @@ impl NoteVibe {
                     ui.ctx().request_repaint();
                 }
 
-                let mark = Rect::from_min_size(pos2(bar.right() - 30.0, y - 9.0), vec2(18.0, 18.0));
-                painter.text(mark.center(), Align2::CENTER_CENTER, "\u{1f916}", FontId::proportional(18.0), INK);
-                let mark_response = ui.interact(mark.expand(2.0), Id::unique("nv-ai-mark"), Sense::hover());
-                mark_response.on_hover_text(self.ai_tooltip());
+                let mark = Rect::from_center_size(pos2(bar.right() - 22.0, y), vec2(28.0, 26.0));
+                if let Some(response) = self.ink_sprite.show(ui, mark) {
+                    ask = response.clicked();
+                    response.on_hover_text(format!("{}\nClick to ask about selected text.", self.ai_tooltip()));
+                }
                 let mut right = mark.left() - 12.0;
                 if tab.meta.mode == Mode::Markdown {
                     let enc = painter.text(pos2(right, y), Align2::RIGHT_CENTER, encoding, small.clone(), MUTED);
@@ -1107,6 +1112,17 @@ impl NoteVibe {
             });
         if toggle {
             self.toggle_mode();
+        }
+        if ask && self.op.is_none() {
+            ui.ctx().request_repaint();
+            if let Some(selection) = self.selection.clone()
+                && selection.tab_id == self.tabs[self.active].meta.id
+            {
+                ui.ctx().memory_mut(|m| m.surrender_focus(editor_id(selection.tab_id)));
+                self.choose(ui.ctx(), MenuItem::Ask, selection);
+            } else {
+                self.status = Some(StatusMsg::info("Select text, then click the ink sprite to ask Copilot"));
+            }
         }
         if let Some(message) = &self.status {
             let now = Instant::now();
@@ -1191,6 +1207,8 @@ impl NoteVibe {
             return;
         };
         if changed {
+            self.ink_sprite.edited();
+            ctx.request_repaint();
             self.on_edited(cursor);
         }
         if focused {
