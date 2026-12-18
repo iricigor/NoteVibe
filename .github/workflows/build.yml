@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -71,3 +71,27 @@ jobs:
           name: NoteVibe-windows-x64
           path: dist/NoteVibe
           if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: NoteVibe-windows-x64
+          path: dist/NoteVibe
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: build-${{ github.run_number }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          Compress-Archive -Path dist\NoteVibe -DestinationPath NoteVibe-windows-x64.zip
+          gh release create $env:RELEASE_TAG NoteVibe-windows-x64.zip --target $env:RELEASE_SHA --title "NoteVibe $env:RELEASE_TAG" --generate-notes

@@ -49,6 +49,11 @@ so closing the window never loses work.
 CI builds NoteVibe on GitHub Actions (`.github/workflows/build.yml`): clippy, a release build,
 tests, and the `NoteVibe-windows-x64` artifact (`notevibe.exe` plus `copilot-runtime\`).
 
+Every successful push to `main` (including merged pull requests) also publishes a
+[GitHub release](https://github.com/iricigor/NoteVibe/releases) tagged `build-N`, where `N` is
+the workflow run number, with generated release notes and a `NoteVibe-windows-x64.zip` download.
+Pull request builds and manual runs do not publish releases.
+
 ```powershell
 gh run download --repo iricigor/NoteVibe --name NoteVibe-windows-x64 --dir dist\NoteVibe
 .\dist\NoteVibe\notevibe.exe
