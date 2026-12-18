@@ -4,8 +4,8 @@ use std::f32::consts::{PI, TAU};
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Color32, CursorIcon, Id, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
-    WidgetInfo, WidgetType, vec2,
+    self, Color32, CursorIcon, Id, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke,
+    Ui, WidgetInfo, vec2,
 };
 
 const REVEAL: f64 = 0.5;
@@ -74,7 +74,7 @@ impl InkSprite {
         let response = ui
             .interact(rect, Id::unique("nv-ai-mark"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Copilot"));
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Copilot"));
         if response.clicked() {
             self.click(now);
         }
@@ -288,6 +288,37 @@ mod tests {
         sprite.click(2.0);
         assert_eq!(sprite.pose(2.0), Pose::Clicked(0.0));
         assert!(matches!(sprite.pose(2.61), Pose::Waiting(_)));
+    }
+
+    #[test]
+    fn the_revealed_icon_is_clickable_before_typing() {
+        let ctx = egui::Context::default();
+        let mut sprite = InkSprite { motion: Some(false), ..Default::default() };
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(28.0, 26.0));
+        let mut frame = |time, events| {
+            let mut clicked = false;
+            let input = egui::RawInput { time: Some(time), events, ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| {
+                if let Some(response) = sprite.show(ui, rect) {
+                    clicked = response.clicked();
+                }
+            });
+            clicked
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(!frame(0.0, vec![]));
+        assert!(!frame(0.2, vec![egui::Event::PointerMoved(rect.center()), button(true)]));
+        assert!(!frame(0.3, vec![button(false)]));
+        assert!(!frame(0.5, vec![]));
+        assert!(!frame(0.6, vec![button(true)]));
+        assert!(frame(0.7, vec![button(false)]));
+        assert!(matches!(sprite.pose(0.7), Pose::Clicked(_)));
+        assert!(!sprite.edited);
     }
 
     #[test]
