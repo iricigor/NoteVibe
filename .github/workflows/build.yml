@@ -36,7 +36,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Cache Copilot runtime download
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .copilot-download-cache
           key: copilot-runtime-${{ runner.os }}-${{ hashFiles('Cargo.toml') }}
@@ -66,7 +66,7 @@ jobs:
           $size = (Get-ChildItem -Recurse -File $dist | Measure-Object -Property Length -Sum).Sum
           "notevibe.exe: {0:N2} MB, package: {1:N1} MB" -f ((Get-Item "$dist\notevibe.exe").Length / 1MB), ($size / 1MB)
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: NoteVibe-windows-x64
           path: dist/NoteVibe
