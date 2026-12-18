@@ -1,0 +1,1811 @@
+//! The NoteVibe window: tab strip in the title bar, a single-column editor with in-place
+//! Markdown styling, the AI popover on selections, and the status bar.
+
+use std::f32::consts::TAU;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Galley, Id, Key, LayerId,
+    Margin, Modifiers, Order, Pos2, Rect, ResizeDirection, Sense, Stroke, StrokeKind, Ui, Vec2,
+    ViewportCommand, pos2, vec2,
+    text::{CCursor, CCursorRange, LayoutJob, TextWrapping},
+};
+
+use crate::ai::{self, Action};
+use crate::doc::{self, AiUndo, Mode, Session, Tab, TabMeta};
+use crate::markdown;
+use crate::startup::{self, Milestones};
+use crate::textio;
+use crate::theme::{self, ACCENT, FAINT, HAIRLINE, HOVER, INK, MUTED, SOFT, WHITE};
+
+const TITLE_H: f32 = 40.0;
+const STATUS_H: f32 = 28.0;
+const WINDOW_BUTTON_W: f32 = 46.0;
+const RESIZE_EDGE: f32 = 5.0;
+const PERSIST_DELAY: Duration = Duration::from_millis(1200);
+const TAB_PAD: f32 = 16.0;
+const TAB_CLOSE_W: f32 = 18.0;
+
+pub struct LaunchOptions {
+    pub files: Vec<PathBuf>,
+    pub native_frame: bool,
+    pub startup_log: bool,
+    pub exit_after_first_frame: bool,
+    pub main_ms: Option<f64>,
+}
+
+type Preloaded = (u64, Result<doc::Loaded, String>);
+
+#[derive(Clone, Debug, PartialEq)]
+struct Selection {
+    tab_id: u64,
+    range: Range<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputKind {
+    Translate,
+    Ask,
+}
+
+struct PromptInput {
+    kind: InputKind,
+    text: String,
+    selection: Selection,
+    focus: bool,
+}
+
+struct AiOp {
+    id: u64,
+    tab_id: u64,
+    action: Action,
+    range: Range<usize>,
+    original: String,
+    text: String,
+    done: bool,
+}
+
+enum AiState {
+    Off,
+    Starting,
+    Ready(String),
+    Unavailable(String),
+}
+
+struct StatusMsg {
+    text: String,
+    error: bool,
+    until: Instant,
+}
+
+impl StatusMsg {
+    fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            error: false,
+            until: Instant::now() + Duration::from_secs(5),
+        }
+    }
+
+    fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            error: true,
+            until: Instant::now() + Duration::from_secs(12),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TabAction {
+    Activate(usize),
+    Close(usize),
+    New,
+    RestoreHidden,
+    Minimize,
+    ToggleMaximize,
+    CloseWindow,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuItem {
+    Rewrite,
+    Formal,
+    Shorter,
+    Translate,
+    Ask,
+}
+
+const MENU: [MenuItem; 5] = [
+    MenuItem::Rewrite,
+    MenuItem::Formal,
+    MenuItem::Shorter,
+    MenuItem::Translate,
+    MenuItem::Ask,
+];
+
+impl MenuItem {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Rewrite => "Rewrite",
+            Self::Formal => "Formal",
+            Self::Shorter => "Shorter",
+            Self::Translate => "Translate",
+            Self::Ask => "Ask\u{2026}",
+        }
+    }
+}
+
+/// Where the editor's text ended up on screen this frame.
+struct EditorView {
+    galley: Arc<Galley>,
+    origin: Pos2,
+    viewport: Rect,
+}
+
+impl EditorView {
+    /// Screen rectangle covering a character range (full column width when it spans rows).
+    fn range_rect(&self, range: &Range<usize>) -> Rect {
+        let start = self.galley.pos_from_cursor(CCursor::new(range.start));
+        let end = self.galley.pos_from_cursor(CCursor::new(range.end));
+        let same_row = (start.top() - end.top()).abs() < 0.5;
+        let (left, right) = if same_row {
+            (start.left(), end.left())
+        } else {
+            (0.0, self.galley.size().x)
+        };
+        Rect::from_min_max(
+            pos2(self.origin.x + left, self.origin.y + start.top()),
+            pos2(self.origin.x + right.max(left + 1.0), self.origin.y + end.bottom()),
+        )
+    }
+}
+
+fn editor_id(tab_id: u64) -> Id {
+    Id::new(("nv-editor", tab_id))
+}
+
+fn cursor_range(range: &Range<usize>) -> CCursorRange {
+    CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end))
+}
+
+pub struct NoteVibe {
+    tabs: Vec<Tab>,
+    active: usize,
+    /// Previous-session tabs that are not in the strip yet ("↺ N more").
+    hidden: Vec<TabMeta>,
+    next_id: u64,
+    last_used: Option<u64>,
+    translate_to: String,
+    native_frame: bool,
+    window_size: Option<[f32; 2]>,
+    maximized: bool,
+    window_title: String,
+
+    milestones: Milestones,
+    startup_log: bool,
+    exit_after_first_frame: bool,
+    first_frame_done: bool,
+    preload: Option<mpsc::Receiver<Preloaded>>,
+    preloaded: Option<Preloaded>,
+    persist_due: Option<Instant>,
+
+    ai: Option<ai::Ai>,
+    ai_state: AiState,
+    op: Option<AiOp>,
+    next_request: u64,
+    selection: Option<Selection>,
+    input: Option<PromptInput>,
+
+    focus_editor: bool,
+    edge: Option<(ResizeDirection, CursorIcon)>,
+    status: Option<StatusMsg>,
+}
+
+impl NoteVibe {
+    pub fn new(cc: &eframe::CreationContext<'_>, launch: LaunchOptions, session: Session) -> Self {
+        let window_ready = startup::ms_since_process_start();
+        theme::install(&cc.egui_ctx);
+
+        let max_id = session.tabs.iter().map(|t| t.id).max().unwrap_or(0);
+        let mut previous = session.tabs;
+        let last_index = session
+            .last_active
+            .and_then(|id| previous.iter().position(|t| t.id == id))
+            .or_else(|| (!previous.is_empty()).then_some(0));
+        let last_tab = last_index.map(|index| previous.remove(index));
+
+        let mut app = Self {
+            tabs: Vec::new(),
+            active: 0,
+            hidden: previous,
+            next_id: session.next_id.max(max_id + 1).max(1),
+            last_used: session.last_active,
+            translate_to: session
+                .translate_to
+                .filter(|lang| !lang.trim().is_empty())
+                .unwrap_or_else(|| "English".to_owned()),
+            native_frame: launch.native_frame,
+            window_size: session.window_size,
+            maximized: session.maximized,
+            window_title: String::new(),
+            milestones: Milestones {
+                main: launch.main_ms,
+                window_ready,
+                first_frame: None,
+            },
+            startup_log: launch.startup_log,
+            exit_after_first_frame: launch.exit_after_first_frame,
+            first_frame_done: false,
+            preload: None,
+            preloaded: None,
+            persist_due: None,
+            ai: None,
+            ai_state: AiState::Off,
+            op: None,
+            next_request: 0,
+            selection: None,
+            input: None,
+            focus_editor: true,
+            edge: None,
+            status: None,
+        };
+
+        for path in &launch.files {
+            app.open_path(path);
+        }
+        if app.tabs.is_empty() {
+            let id = app.alloc_id();
+            app.tabs.push(Tab::new_untitled(id));
+            app.active = 0;
+        }
+        // Startup strip: the empty tab, the last-used tab's name, and "↺ N more".
+        if let Some(meta) = last_tab
+            && !app
+                .tabs
+                .iter()
+                .any(|t| t.meta.id == meta.id || (meta.path.is_some() && t.meta.path == meta.path))
+        {
+            app.tabs.push(Tab::from_previous(meta));
+        }
+        app
+    }
+
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Startup, background work
+
+    fn startup_tick(&mut self, ctx: &egui::Context) {
+        if self.first_frame_done {
+            return;
+        }
+        if ctx.cumulative_frame_nr() == 0 {
+            // Run a second frame right after the first one is presented, to timestamp it.
+            ctx.request_repaint();
+            return;
+        }
+        self.first_frame_done = true;
+        self.milestones.first_frame = startup::ms_since_process_start();
+        if self.startup_log {
+            let _ = startup::append_line(
+                &doc::local_dir().join("startup.log"),
+                &self.milestones.line(),
+            );
+        }
+        if self.exit_after_first_frame {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        // Deferred until after the first frame: system font fallback (CJK, emoji, …) and
+        // reading the last tab's text so opening it is instant.
+        ctx.add_font_provider(Arc::new(
+            egui_system_font_provider::SystemFontProvider::new(),
+        ));
+        self.start_preload();
+    }
+
+    fn start_preload(&mut self) {
+        let Some(meta) = self.tabs.iter().find(|t| !t.loaded).map(|t| t.meta.clone()) else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("notevibe-preload".to_owned())
+            .spawn(move || {
+                let _ = tx.send((meta.id, doc::load_content(&meta)));
+            });
+        if spawned.is_ok() {
+            self.preload = Some(rx);
+        }
+    }
+
+    fn poll_preload(&mut self) {
+        let Some(rx) = &self.preload else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok((id, content)) => {
+                self.preload = None;
+                if self.tabs.iter().any(|t| t.meta.id == id && !t.loaded) {
+                    self.preloaded = Some((id, content));
+                }
+            }
+            Err(mpsc::TryRecvError::Disconnected) => self.preload = None,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    fn poll_ai(&mut self, ctx: &egui::Context) {
+        let Some(ai) = &self.ai else {
+            return;
+        };
+        let mut events = Vec::new();
+        while let Some(event) = ai.try_recv() {
+            events.push(event);
+        }
+        for event in events {
+            match event {
+                ai::Event::Starting => self.ai_state = AiState::Starting,
+                ai::Event::Ready(description) => self.ai_state = AiState::Ready(description),
+                ai::Event::Delta { id, text } => {
+                    if let Some(op) = &mut self.op
+                        && op.id == id
+                        && !op.done
+                    {
+                        op.text.push_str(&text);
+                    }
+                }
+                ai::Event::Done { id, text } => {
+                    if let Some(op) = &mut self.op
+                        && op.id == id
+                    {
+                        op.text = text;
+                        op.done = true;
+                    }
+                }
+                ai::Event::Failed { id, message } => {
+                    if let Some(op) = self.op.take_if(|op| op.id == id || id == 0) {
+                        self.restore_selection(ctx, &Selection {
+                            tab_id: op.tab_id,
+                            range: op.range,
+                        });
+                    }
+                    if !matches!(self.ai_state, AiState::Ready(_)) {
+                        self.ai_state = AiState::Unavailable(message.clone());
+                    }
+                    self.status = Some(StatusMsg::error(message));
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Tabs
+
+    fn ensure_loaded(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        if tab.loaded {
+            return;
+        }
+        let id = tab.meta.id;
+        let content = match self.preloaded.take_if(|(preloaded, _)| *preloaded == id) {
+            Some((_, content)) => content,
+            None => doc::load_content(&tab.meta),
+        };
+        match content {
+            Ok(loaded) => tab.apply_loaded(loaded),
+            Err(message) => {
+                // Never overwrite what could not be read: treat the tab as clean and empty.
+                tab.meta.has_backup = false;
+                let crlf = tab.meta.crlf;
+                tab.apply_loaded(doc::Loaded {
+                    crlf,
+                    ..doc::Loaded::default()
+                });
+                tab.saved_rev = Some(tab.rev);
+                self.status = Some(StatusMsg::error(message));
+            }
+        }
+    }
+
+    fn activate(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.ensure_loaded(index);
+        let mut index = index;
+        let leaving = self.active;
+        let leaving_busy = self
+            .op
+            .as_ref()
+            .is_some_and(|op| self.tabs.get(leaving).is_some_and(|t| t.meta.id == op.tab_id));
+        // Opening a previous tab closes the still-empty "Untitled" tab.
+        if leaving != index
+            && leaving < self.tabs.len()
+            && self.tabs[index].from_previous
+            && self.tabs[leaving].is_pristine()
+            && !leaving_busy
+        {
+            self.tabs.remove(leaving);
+            if leaving < index {
+                index -= 1;
+            }
+        }
+        self.active = index;
+        self.after_tab_change();
+    }
+
+    fn after_tab_change(&mut self) {
+        self.focus_editor = true;
+        self.selection = None;
+        self.input = None;
+        self.schedule_persist();
+    }
+
+    fn new_tab(&mut self) {
+        let id = self.alloc_id();
+        self.tabs.push(Tab::new_untitled(id));
+        self.active = self.tabs.len() - 1;
+        self.after_tab_change();
+    }
+
+    fn cycle(&mut self, step: isize) {
+        let count = self.tabs.len();
+        if count < 2 {
+            return;
+        }
+        let next = (self.active.cast_signed() + step).rem_euclid(count.cast_signed());
+        self.activate(next.cast_unsigned());
+    }
+
+    fn restore_hidden(&mut self, open_first: bool) {
+        let restored = std::mem::take(&mut self.hidden);
+        let first_new = self.tabs.len();
+        self.tabs.extend(restored.into_iter().map(Tab::from_previous));
+        if open_first {
+            let target = self
+                .tabs
+                .iter()
+                .position(|t| t.from_previous && !t.loaded)
+                .unwrap_or(first_new);
+            self.activate(target);
+        }
+        self.schedule_persist();
+    }
+
+    fn open_path(&mut self, path: &Path) {
+        if let Some(index) = self.tabs.iter().position(|t| t.meta.path.as_deref() == Some(path)) {
+            self.activate(index);
+            return;
+        }
+        if let Some(index) = self.hidden.iter().position(|m| m.path.as_deref() == Some(path)) {
+            let meta = self.hidden.remove(index);
+            self.tabs.push(Tab::from_previous(meta));
+            let index = self.tabs.len() - 1;
+            self.activate(index);
+            return;
+        }
+        match doc::read_file(path) {
+            Ok(loaded) => {
+                let id = self.alloc_id();
+                let tab = Tab::from_file(id, path.to_path_buf(), loaded);
+                if self.tabs.get(self.active).is_some_and(Tab::is_pristine) {
+                    self.tabs[self.active] = tab;
+                } else {
+                    self.tabs.push(tab);
+                    self.active = self.tabs.len() - 1;
+                }
+                self.after_tab_change();
+            }
+            Err(message) => self.status = Some(StatusMsg::error(message)),
+        }
+    }
+
+    fn open_dialog(&mut self, frame: &eframe::Frame) {
+        let files = rfd::FileDialog::new()
+            .set_title("Open")
+            .add_filter(
+                "Text and Markdown",
+                &["txt", "md", "markdown", "log", "csv", "json", "xml", "yaml", "yml", "ini", "toml"],
+            )
+            .add_filter("All files", &["*"])
+            .set_parent(frame)
+            .pick_files();
+        for path in files.unwrap_or_default() {
+            self.open_path(&path);
+        }
+    }
+
+    /// Save the tab (asking for a path when needed). Returns `true` when written.
+    fn save(&mut self, index: usize, save_as: bool, frame: &eframe::Frame) -> bool {
+        if index >= self.tabs.len() {
+            return false;
+        }
+        self.ensure_loaded(index);
+        let tab = &self.tabs[index];
+        let path = match (&tab.meta.path, save_as) {
+            (Some(path), false) => Some(path.clone()),
+            _ => {
+                let extension = if tab.meta.mode == Mode::Markdown { "md" } else { "txt" };
+                let stem: String = tab
+                    .title()
+                    .chars()
+                    .filter(|&c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\u{2026}'))
+                    .collect();
+                let stem = if stem.trim().is_empty() { "Untitled".to_owned() } else { stem.trim().to_owned() };
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("Save as")
+                    .set_file_name(format!("{stem}.{extension}"))
+                    .add_filter("Text", &["txt"])
+                    .add_filter("Markdown", &["md"])
+                    .add_filter("All files", &["*"])
+                    .set_parent(frame);
+                if let Some(dir) = tab.meta.path.as_deref().and_then(Path::parent) {
+                    dialog = dialog.set_directory(dir);
+                }
+                dialog.save_file()
+            }
+        };
+        let Some(path) = path else {
+            return false;
+        };
+        let tab = &mut self.tabs[index];
+        let bytes = textio::encode(&tab.text, tab.meta.encoding, tab.meta.crlf);
+        match doc::write_file(&path, &bytes) {
+            Ok(()) => {
+                if tab.meta.path.as_deref() != Some(path.as_path())
+                    && doc::is_markdown_path(&path)
+                    && tab.meta.mode == Mode::Plain
+                {
+                    tab.meta.mode = Mode::Markdown;
+                    tab.meta.md_auto = false;
+                }
+                tab.meta.path = Some(path);
+                tab.saved_rev = Some(tab.rev);
+                if tab.meta.has_backup {
+                    doc::delete_backup(tab.meta.id);
+                    tab.meta.has_backup = false;
+                    tab.backup_rev = None;
+                }
+                self.status = Some(StatusMsg::info(format!("Saved {}", tab.title())));
+                self.schedule_persist();
+                true
+            }
+            Err(e) => {
+                self.status = Some(StatusMsg::error(format!("Could not save: {e}")));
+                false
+            }
+        }
+    }
+
+    fn close_tab(&mut self, index: usize, frame: &eframe::Frame) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if self.tabs[index].is_dirty() {
+            let name = self.tabs[index].title();
+            let answer = rfd::MessageDialog::new()
+                .set_title("NoteVibe")
+                .set_description(format!("Save changes to \u{201c}{name}\u{201d} before closing?"))
+                .set_buttons(rfd::MessageButtons::YesNoCancel)
+                .set_level(rfd::MessageLevel::Warning)
+                .set_parent(frame)
+                .show();
+            match answer {
+                rfd::MessageDialogResult::Yes => {
+                    if !self.save(index, false, frame) {
+                        return;
+                    }
+                }
+                rfd::MessageDialogResult::No => {}
+                _ => return,
+            }
+        }
+        let removed = self.tabs.remove(index);
+        if removed.meta.has_backup {
+            doc::delete_backup(removed.meta.id);
+        }
+        if self.op.as_ref().is_some_and(|op| op.tab_id == removed.meta.id)
+            && let Some(op) = self.op.take()
+            && let Some(ai) = &self.ai
+        {
+            let _ = ai.send(ai::Command::Cancel { id: op.id });
+        }
+        if self.tabs.is_empty() {
+            let id = self.alloc_id();
+            self.tabs.push(Tab::new_untitled(id));
+        }
+        if index < self.active {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.tabs.len() - 1);
+        self.ensure_loaded(self.active);
+        self.after_tab_change();
+    }
+
+    fn toggle_mode(&mut self) {
+        let tab = &mut self.tabs[self.active];
+        match tab.meta.mode {
+            Mode::Plain => {
+                tab.meta.mode = Mode::Markdown;
+                tab.meta.md_auto = false;
+            }
+            Mode::Markdown => {
+                tab.meta.mode = Mode::Plain;
+                if tab.meta.md_auto {
+                    tab.meta.md_dismissed = true;
+                }
+                tab.meta.md_auto = false;
+                tab.detector = markdown::Detector::default();
+            }
+        }
+        self.focus_editor = true;
+        self.schedule_persist();
+    }
+
+    fn apply(&mut self, action: TabAction, ctx: &egui::Context, frame: &eframe::Frame) {
+        match action {
+            TabAction::Activate(index) => self.activate(index),
+            TabAction::Close(index) => self.close_tab(index, frame),
+            TabAction::New => self.new_tab(),
+            TabAction::RestoreHidden => self.restore_hidden(false),
+            TabAction::Minimize => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+            TabAction::ToggleMaximize => {
+                let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+            }
+            TabAction::CloseWindow => ctx.send_viewport_cmd(ViewportCommand::Close),
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Input
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let command = Modifiers::COMMAND;
+        let command_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        let pressed = |modifiers: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(modifiers, key));
+        // Most specific first: consume_key ignores extra Shift.
+        if pressed(command_shift, Key::S) {
+            self.save(self.active, true, frame);
+        } else if pressed(command, Key::S) {
+            self.save(self.active, false, frame);
+        }
+        if pressed(command_shift, Key::T) {
+            self.restore_hidden(true);
+        } else if pressed(command, Key::T) || pressed(command, Key::N) {
+            self.new_tab();
+        }
+        if pressed(command, Key::O) {
+            self.open_dialog(frame);
+        }
+        if pressed(command, Key::W) || pressed(command, Key::F4) {
+            self.close_tab(self.active, frame);
+        }
+        if pressed(command_shift, Key::Tab) || pressed(command, Key::PageUp) {
+            self.cycle(-1);
+        } else if pressed(command, Key::Tab) || pressed(command, Key::PageDown) {
+            self.cycle(1);
+        }
+        if pressed(command_shift, Key::M) {
+            self.toggle_mode();
+        }
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let paths: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        for path in paths {
+            self.open_path(&path);
+        }
+    }
+
+    fn track_window(&mut self, ctx: &egui::Context) {
+        let (maximized, minimized, inner) = ctx.input(|i| {
+            let viewport = i.viewport();
+            (viewport.maximized, viewport.minimized, viewport.inner_rect)
+        });
+        if let Some(maximized) = maximized {
+            self.maximized = maximized;
+        }
+        if !self.maximized
+            && minimized != Some(true)
+            && let Some(rect) = inner
+        {
+            self.window_size = Some([rect.width(), rect.height()]);
+        }
+    }
+
+    /// Resize zones along the window edges (the custom frame has no native border).
+    fn resize_edge(ctx: &egui::Context) -> Option<(ResizeDirection, CursorIcon)> {
+        use ResizeDirection as D;
+        let (maximized, fullscreen, pos) = ctx.input(|i| {
+            let viewport = i.viewport();
+            (
+                viewport.maximized.unwrap_or(false),
+                viewport.fullscreen.unwrap_or(false),
+                i.pointer.hover_pos(),
+            )
+        });
+        if maximized || fullscreen {
+            return None;
+        }
+        let pos = pos?;
+        let rect = ctx.content_rect();
+        let left = pos.x - rect.left() < RESIZE_EDGE;
+        let right = rect.right() - pos.x < RESIZE_EDGE;
+        let top = pos.y - rect.top() < RESIZE_EDGE;
+        let bottom = rect.bottom() - pos.y < RESIZE_EDGE;
+        match (left, right, top, bottom) {
+            (true, _, true, _) => Some((D::NorthWest, CursorIcon::ResizeNwSe)),
+            (_, true, true, _) => Some((D::NorthEast, CursorIcon::ResizeNeSw)),
+            (true, _, _, true) => Some((D::SouthWest, CursorIcon::ResizeNeSw)),
+            (_, true, _, true) => Some((D::SouthEast, CursorIcon::ResizeNwSe)),
+            (true, _, _, _) => Some((D::West, CursorIcon::ResizeHorizontal)),
+            (_, true, _, _) => Some((D::East, CursorIcon::ResizeHorizontal)),
+            (_, _, true, _) => Some((D::North, CursorIcon::ResizeVertical)),
+            (_, _, _, true) => Some((D::South, CursorIcon::ResizeVertical)),
+            _ => None,
+        }
+    }
+
+    fn apply_edge(&self, ctx: &egui::Context) {
+        if let Some((direction, icon)) = self.edge {
+            ctx.set_cursor_icon(icon);
+            if ctx.input(|i| i.pointer.primary_pressed()) {
+                ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+            }
+        }
+    }
+
+    fn sync_window_title(&mut self, ctx: &egui::Context) {
+        let tab = &self.tabs[self.active];
+        let dirty = if tab.is_dirty() { "\u{2022} " } else { "" };
+        let title = format!("{dirty}{} \u{2014} NoteVibe", tab.title());
+        if title != self.window_title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.window_title = title;
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Title bar with tabs
+
+    fn title_bar(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        let mut actions: Vec<TabAction> = Vec::new();
+        let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        let on_edge = self.edge.is_some();
+        egui::Panel::top("nv-titlebar")
+            .exact_size(TITLE_H)
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(WHITE))
+            .show(ui, |ui| {
+                let bar = ui.max_rect();
+                let drag = ui.interact(bar, Id::new("nv-titlebar-drag"), Sense::click_and_drag());
+                ui.painter()
+                    .hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, HAIRLINE));
+                let buttons_w = if self.native_frame { 0.0 } else { WINDOW_BUTTON_W * 3.0 };
+                self.draw_tabs(ui, bar, bar.right() - buttons_w - 12.0, &mut actions);
+                if !self.native_frame {
+                    Self::draw_window_buttons(ui, bar, maximized, &mut actions);
+                    if !on_edge {
+                        if drag.double_clicked() {
+                            actions.push(TabAction::ToggleMaximize);
+                        } else if drag.drag_started() {
+                            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+                        }
+                    }
+                }
+            });
+        if let Some(action) = actions.into_iter().next() {
+            self.apply(action, ui.ctx(), frame);
+        }
+    }
+
+    fn draw_tabs(&self, ui: &mut Ui, bar: Rect, right: f32, actions: &mut Vec<TabAction>) {
+        let painter = ui.painter().clone();
+        let regular = FontId::proportional(13.0);
+        let strong = FontId::new(13.0, theme::semibold());
+        let more_font = FontId::proportional(12.5);
+        let more_label =
+            (!self.hidden.is_empty()).then(|| format!("\u{21ba} {} more", self.hidden.len()));
+        let more_w = more_label.as_ref().map_or(0.0, |label| {
+            painter
+                .layout_no_wrap(label.clone(), more_font.clone(), MUTED)
+                .size()
+                .x
+                + 22.0
+        });
+        let mut x = bar.left() + 8.0;
+        let available = (right - x - 40.0 - more_w).max(80.0);
+
+        let titles: Vec<String> = self.tabs.iter().map(Tab::title).collect();
+        let natural: Vec<f32> = titles
+            .iter()
+            .map(|title| {
+                painter.layout_no_wrap(title.clone(), strong.clone(), INK).size().x
+                    + TAB_PAD * 2.0
+                    + TAB_CLOSE_W
+            })
+            .collect();
+        let total: f32 = natural.iter().sum();
+        let scale = if total > available { available / total } else { 1.0 };
+
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let width = (natural[index] * scale).clamp(56.0, 240.0);
+            let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(width, bar.height() - 1.0));
+            x += width;
+            let is_active = index == self.active;
+            let response = ui.interact(rect, Id::new(("nv-tab", tab.meta.id)), Sense::click());
+            let close_rect = Rect::from_center_size(
+                pos2(rect.right() - TAB_PAD / 2.0 - TAB_CLOSE_W / 2.0 + 2.0, rect.center().y),
+                vec2(18.0, 18.0),
+            );
+            let close = ui.interact(close_rect, Id::new(("nv-tab-close", tab.meta.id)), Sense::click());
+            let hovered = response.hovered() || close.hovered();
+            if response.clicked() && !is_active {
+                actions.push(TabAction::Activate(index));
+            }
+            if response.middle_clicked() || close.clicked() {
+                actions.push(TabAction::Close(index));
+            }
+
+            let color = if is_active || hovered { INK } else { SOFT };
+            let font = if is_active { strong.clone() } else { regular.clone() };
+            let text_w = width - TAB_PAD - TAB_CLOSE_W - 8.0;
+            let galley = elided(&painter, &titles[index], font, color, text_w);
+            painter.galley(
+                pos2(rect.left() + TAB_PAD, rect.center().y - galley.size().y / 2.0),
+                galley,
+                color,
+            );
+            if hovered {
+                if close.hovered() {
+                    painter.rect_filled(close_rect, CornerRadius::same(3), HOVER);
+                }
+                let c = close_rect.center();
+                let s = 3.5;
+                let stroke = Stroke::new(1.2, INK);
+                painter.line_segment([c + vec2(-s, -s), c + vec2(s, s)], stroke);
+                painter.line_segment([c + vec2(-s, s), c + vec2(s, -s)], stroke);
+            } else if tab.is_dirty() {
+                painter.circle_filled(close_rect.center(), 3.0, SOFT);
+            }
+            if is_active {
+                painter.rect_filled(
+                    Rect::from_min_max(pos2(rect.left(), bar.bottom() - 2.0), pos2(rect.right(), bar.bottom())),
+                    CornerRadius::ZERO,
+                    ACCENT,
+                );
+            } else if index + 1 != self.active && index + 1 < self.tabs.len() {
+                let y = rect.center().y;
+                painter.vline(rect.right(), (y - 8.0)..=(y + 8.0), Stroke::new(1.0, HAIRLINE));
+            }
+            if tab.meta.path.is_some() || titles[index].ends_with('\u{2026}') {
+                let tip = tab
+                    .meta
+                    .path
+                    .as_ref()
+                    .map_or_else(|| titles[index].clone(), |path| path.display().to_string());
+                response.on_hover_text(tip);
+            }
+        }
+
+        let plus = Rect::from_min_size(pos2(x + 4.0, bar.top() + 5.0), vec2(30.0, bar.height() - 11.0));
+        let plus_response = ui.interact(plus, Id::new("nv-new-tab"), Sense::click());
+        if plus_response.hovered() {
+            painter.rect_filled(plus, CornerRadius::same(4), HOVER);
+        }
+        let c = plus.center();
+        let stroke = Stroke::new(1.2, INK);
+        painter.hline((c.x - 6.0)..=(c.x + 6.0), c.y, stroke);
+        painter.vline(c.x, (c.y - 6.0)..=(c.y + 6.0), stroke);
+        if plus_response.clicked() {
+            actions.push(TabAction::New);
+        }
+        plus_response.on_hover_text("New tab (Ctrl+T)");
+
+        if let Some(label) = more_label {
+            let galley = painter.layout_no_wrap(label, more_font, MUTED);
+            let rect = Rect::from_min_size(
+                pos2(plus.right() + 6.0, bar.top() + 7.0),
+                vec2(galley.size().x + 16.0, bar.height() - 15.0),
+            );
+            let response = ui.interact(rect, Id::new("nv-more-tabs"), Sense::click());
+            let color = if response.hovered() { INK } else { MUTED };
+            if response.hovered() {
+                painter.rect_filled(rect, CornerRadius::same(4), HOVER);
+            }
+            painter.galley_with_override_text_color(
+                pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
+                galley,
+                color,
+            );
+            if response.clicked() {
+                actions.push(TabAction::RestoreHidden);
+            }
+            let mut names: Vec<String> = self
+                .hidden
+                .iter()
+                .take(15)
+                .map(|meta| Tab::from_previous(meta.clone()).title())
+                .collect();
+            if self.hidden.len() > names.len() {
+                names.push(format!("\u{2026} and {} more", self.hidden.len() - names.len()));
+            }
+            response.on_hover_text(format!(
+                "Restore previous tabs (Ctrl+Shift+T)\n\n{}",
+                names.join("\n")
+            ));
+        }
+    }
+
+    fn draw_window_buttons(ui: &mut Ui, bar: Rect, maximized: bool, actions: &mut Vec<TabAction>) {
+        let painter = ui.painter().clone();
+        let buttons = [WindowButton::Minimize, WindowButton::Maximize, WindowButton::Close];
+        for (slot, kind) in buttons.into_iter().enumerate() {
+            let left = bar.right() - WINDOW_BUTTON_W * (3 - slot) as f32;
+            let rect = Rect::from_min_size(pos2(left, bar.top()), vec2(WINDOW_BUTTON_W, bar.height() - 1.0));
+            let response = ui.interact(rect, Id::new(("nv-window-button", slot)), Sense::click());
+            let hovered = response.hovered();
+            let background = match (kind, hovered) {
+                (WindowButton::Close, true) => ACCENT,
+                (_, true) => HOVER,
+                _ => WHITE,
+            };
+            let fg = if kind == WindowButton::Close && hovered { WHITE } else { INK };
+            if hovered {
+                painter.rect_filled(rect, CornerRadius::ZERO, background);
+            }
+            let c = pos2(rect.center().x.round() + 0.5, rect.center().y.round() + 0.5);
+            let s = 5.0;
+            let stroke = Stroke::new(1.0, fg);
+            match kind {
+                WindowButton::Minimize => {
+                    painter.hline((c.x - s)..=(c.x + s), c.y, stroke);
+                }
+                WindowButton::Maximize if maximized => {
+                    let back = Rect::from_min_max(pos2(c.x - s + 2.0, c.y - s), pos2(c.x + s, c.y + s - 2.0));
+                    let front = Rect::from_min_max(pos2(c.x - s, c.y - s + 2.0), pos2(c.x + s - 2.0, c.y + s));
+                    painter.rect_stroke(back, CornerRadius::ZERO, stroke, StrokeKind::Middle);
+                    painter.rect_filled(front, CornerRadius::ZERO, background);
+                    painter.rect_stroke(front, CornerRadius::ZERO, stroke, StrokeKind::Middle);
+                }
+                WindowButton::Maximize => {
+                    let square = Rect::from_center_size(c, vec2(2.0 * s, 2.0 * s));
+                    painter.rect_stroke(square, CornerRadius::ZERO, stroke, StrokeKind::Middle);
+                }
+                WindowButton::Close => {
+                    painter.line_segment([c + vec2(-s, -s), c + vec2(s, s)], stroke);
+                    painter.line_segment([c + vec2(-s, s), c + vec2(s, -s)], stroke);
+                }
+            }
+            if response.clicked() {
+                actions.push(match kind {
+                    WindowButton::Minimize => TabAction::Minimize,
+                    WindowButton::Maximize => TabAction::ToggleMaximize,
+                    WindowButton::Close => TabAction::CloseWindow,
+                });
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Status bar
+
+    fn ai_busy(&self) -> bool {
+        self.op.as_ref().is_some_and(|op| !op.done) || matches!(self.ai_state, AiState::Starting)
+    }
+
+    fn ai_tooltip(&self) -> String {
+        match &self.ai_state {
+            AiState::Off => "Copilot \u{2014} select text to Rewrite, make it Formal or Shorter, Translate or Ask.\nCopilot starts on the first AI action.".to_owned(),
+            AiState::Starting => "Starting Copilot\u{2026}".to_owned(),
+            AiState::Ready(description) => format!("{description}\nSelect text to use AI actions."),
+            AiState::Unavailable(message) => message.clone(),
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui) {
+        let mut toggle = false;
+        egui::Panel::bottom("nv-status")
+            .exact_size(STATUS_H)
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(WHITE))
+            .show(ui, |ui| {
+                let bar = ui.max_rect();
+                let painter = ui.painter().clone();
+                painter.hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, HAIRLINE));
+                let small = FontId::proportional(12.0);
+                let y = bar.center().y;
+                let tab = &self.tabs[self.active];
+                let encoding = tab.meta.encoding.label();
+                let mut x = bar.left() + 16.0;
+
+                let mode_rect = match tab.meta.mode {
+                    Mode::Plain => {
+                        let label = painter.text(pos2(x, y), Align2::LEFT_CENTER, "Plain text", small.clone(), MUTED);
+                        let dot = painter.text(pos2(label.right() + 7.0, y), Align2::LEFT_CENTER, "\u{00b7}", small.clone(), MUTED);
+                        let enc = painter.text(pos2(dot.right() + 7.0, y), Align2::LEFT_CENTER, encoding, small.clone(), MUTED);
+                        x = enc.right();
+                        label
+                    }
+                    Mode::Markdown => {
+                        let galley = painter.layout_no_wrap("Markdown".to_owned(), FontId::new(11.5, theme::semibold()), WHITE);
+                        let pill = Rect::from_min_size(pos2(x, y - 9.0), vec2(galley.size().x + 16.0, 18.0));
+                        painter.rect_filled(pill, CornerRadius::same(9), ACCENT);
+                        painter.galley(pill.center() - galley.size() / 2.0, galley, WHITE);
+                        let hint = if tab.meta.md_auto {
+                            "detected \u{00b7} click to revert to plain text"
+                        } else {
+                            "click to switch to plain text"
+                        };
+                        let text = painter.text(pos2(pill.right() + 10.0, y), Align2::LEFT_CENTER, hint, small.clone(), MUTED);
+                        x = text.right();
+                        pill.union(text)
+                    }
+                };
+                let mode = ui.interact(mode_rect.expand(3.0), Id::new("nv-mode"), Sense::click());
+                if mode.hovered() {
+                    painter.hline(mode_rect.x_range(), mode_rect.bottom() + 1.0, Stroke::new(1.0, FAINT));
+                }
+                if mode.clicked() {
+                    toggle = true;
+                }
+                mode.on_hover_text(match tab.meta.mode {
+                    Mode::Plain => "Switch to Markdown (Ctrl+Shift+M)",
+                    Mode::Markdown => "Show as plain text (Ctrl+Shift+M)",
+                });
+
+                if self.ai_busy() {
+                    let dot = painter.text(pos2(x + 7.0, y), Align2::LEFT_CENTER, "\u{00b7}", small.clone(), MUTED);
+                    let center = pos2(dot.right() + 14.0, y);
+                    spinner(&painter, center, ui.input(|i| i.time));
+                    painter.text(pos2(center.x + 11.0, y), Align2::LEFT_CENTER, "AI working\u{2026}", small.clone(), INK);
+                    x = center.x + 90.0;
+                    ui.ctx().request_repaint();
+                }
+
+                let mark = Rect::from_min_size(pos2(bar.right() - 30.0, y - 9.0), vec2(18.0, 18.0));
+                painter.rect_filled(mark, CornerRadius::same(2), ACCENT);
+                painter.text(mark.center(), Align2::CENTER_CENTER, "AI", FontId::new(9.5, theme::bold()), WHITE);
+                let mark_response = ui.interact(mark.expand(2.0), Id::new("nv-ai-mark"), Sense::hover());
+                mark_response.on_hover_text(self.ai_tooltip());
+                let mut right = mark.left() - 12.0;
+                if tab.meta.mode == Mode::Markdown {
+                    let enc = painter.text(pos2(right, y), Align2::RIGHT_CENTER, encoding, small.clone(), MUTED);
+                    right = enc.left() - 12.0;
+                }
+                if let Some(message) = &self.status
+                    && Instant::now() < message.until
+                {
+                    let color = if message.error { ACCENT } else { MUTED };
+                    let galley = elided(&painter, &message.text, small, color, (right - x - 24.0).max(40.0));
+                    painter.galley(pos2(right - galley.size().x, y - galley.size().y / 2.0), galley, color);
+                }
+            });
+        if toggle {
+            self.toggle_mode();
+        }
+        if let Some(message) = &self.status {
+            let now = Instant::now();
+            if now >= message.until {
+                self.status = None;
+            } else {
+                ui.ctx().request_repaint_after(message.until - now);
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Editor and AI overlay
+
+    fn editor(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.ensure_loaded(self.active);
+        self.handle_ai_keys(&ctx);
+        self.ai_undo_shortcut(&ctx);
+
+        let tab_id = self.tabs[self.active].meta.id;
+        let id = editor_id(tab_id);
+        let locked = self.op.as_ref().is_some_and(|op| op.tab_id == tab_id);
+        let highlight = self.highlight_for(tab_id);
+        if !locked
+            && (self.focus_editor
+                || (self.input.is_none() && ctx.memory(|m| m.focused().is_none())))
+        {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+        self.focus_editor = false;
+
+        let mut view: Option<EditorView> = None;
+        let mut changed = false;
+        let mut focused = false;
+        let mut cursor: Option<CCursorRange> = None;
+        egui::CentralPanel::no_frame()
+            .frame(Frame::NONE.fill(WHITE))
+            .show(ui, |ui| {
+                let panel = ui.max_rect();
+                let margin = (panel.width() * 0.06).clamp(24.0, 96.0);
+                let column = (panel.width() - margin * 2.0).clamp(160.0, 980.0);
+                let min_height = (panel.height() - 64.0).max(80.0);
+                let tab = &mut self.tabs[self.active];
+                let is_markdown = tab.meta.mode == Mode::Markdown;
+                let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
+                    let job = markdown::layout_job(buffer.as_str(), is_markdown, wrap_width, highlight.as_ref());
+                    ui.fonts_mut(|fonts| fonts.layout_job(job))
+                };
+                let scroll = egui::ScrollArea::vertical()
+                    .id_salt(("nv-scroll", tab_id))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add_space(22.0);
+                        let row = ui.horizontal(|ui| {
+                            ui.add_space(margin);
+                            egui::TextEdit::multiline(&mut tab.text)
+                                .id(id)
+                                .frame(Frame::NONE)
+                                .desired_width(column)
+                                .min_size(vec2(column, min_height))
+                                .lock_focus(true)
+                                .interactive(!locked)
+                                .layouter(&mut layouter)
+                                .show(ui)
+                        });
+                        ui.add_space(40.0);
+                        row.inner
+                    });
+                let output = scroll.inner;
+                changed = output.response.changed();
+                focused = output.response.has_focus();
+                cursor = output.cursor_range;
+                let origin = output.galley_pos - vec2(output.galley.rect.left(), 0.0);
+                view = Some(EditorView {
+                    galley: output.galley,
+                    origin,
+                    viewport: scroll.inner_rect,
+                });
+            });
+        let Some(view) = view else {
+            return;
+        };
+        if changed {
+            self.on_edited(cursor);
+        }
+        if focused {
+            self.input = None;
+            self.update_selection(tab_id, cursor);
+        }
+        self.draw_ai_overlay(&ctx, &view, tab_id);
+    }
+
+    fn on_edited(&mut self, cursor: Option<CCursorRange>) {
+        let tab = &mut self.tabs[self.active];
+        tab.rev += 1;
+        if tab.meta.mode == Mode::Plain
+            && !tab.meta.md_dismissed
+            && let Some(cursor) = cursor
+        {
+            let byte = textio::byte_index(&tab.text, cursor.primary.index.0);
+            let (line_index, line) = markdown::line_at(&tab.text, byte);
+            if tab.detector.observe(line_index, line) {
+                tab.meta.mode = Mode::Markdown;
+                tab.meta.md_auto = true;
+            }
+        }
+        self.schedule_persist();
+    }
+
+    fn update_selection(&mut self, tab_id: u64, cursor: Option<CCursorRange>) {
+        let text = &self.tabs[self.active].text;
+        self.selection = cursor
+            .filter(|c| !c.is_empty())
+            .map(|c| {
+                let range = c.as_sorted_char_range();
+                Selection {
+                    tab_id,
+                    range: range.start.0..range.end.0,
+                }
+            })
+            .filter(|s| !textio::char_slice(text, &s.range).trim().is_empty());
+    }
+
+    fn highlight_for(&self, tab_id: u64) -> Option<Range<usize>> {
+        if let Some(op) = &self.op
+            && op.tab_id == tab_id
+        {
+            return Some(op.range.clone());
+        }
+        self.input
+            .as_ref()
+            .filter(|input| input.selection.tab_id == tab_id)
+            .map(|input| input.selection.range.clone())
+    }
+
+    fn handle_ai_keys(&mut self, ctx: &egui::Context) {
+        if self.op.is_some() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.reject_ai(ctx);
+            } else if self.op.as_ref().is_some_and(|op| op.done)
+                && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter))
+            {
+                self.accept_ai(ctx);
+            }
+        } else if self.input.is_none()
+            && let Some(selection) = self.selection.clone()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            // Esc dismisses the AI menu by collapsing the selection.
+            let end = selection.range.end;
+            self.restore_selection(ctx, &Selection {
+                tab_id: selection.tab_id,
+                range: end..end,
+            });
+        }
+    }
+
+    fn draw_ai_overlay(&mut self, ctx: &egui::Context, view: &EditorView, tab_id: u64) {
+        let running = self
+            .op
+            .as_ref()
+            .filter(|op| op.tab_id == tab_id)
+            .map(|op| (view.range_rect(&op.range), op.done, op.text.is_empty(), op.action.label()));
+        if let Some((anchor, done, empty, label)) = running {
+            if !done {
+                draw_progress(ctx, view, anchor);
+            }
+            if empty && !done {
+                self.show_menu(ctx, view, anchor, None, Some(label));
+            } else {
+                self.show_review(ctx, view, anchor);
+            }
+            return;
+        }
+        if let Some(input) = &self.input
+            && input.selection.tab_id == tab_id
+        {
+            let anchor = view.range_rect(&input.selection.range);
+            self.show_input(ctx, view, anchor);
+            return;
+        }
+        if self.op.is_none()
+            && let Some(selection) = self.selection.clone()
+            && selection.tab_id == tab_id
+            && !ctx.input(|i| i.pointer.any_down())
+        {
+            let anchor = view.range_rect(&selection.range);
+            if view.viewport.intersects(anchor) {
+                self.show_menu(ctx, view, anchor, Some(selection), None);
+            }
+        }
+    }
+
+    fn show_menu(
+        &mut self,
+        ctx: &egui::Context,
+        view: &EditorView,
+        anchor: Rect,
+        selection: Option<Selection>,
+        running: Option<&'static str>,
+    ) {
+        let pos = popover_pos(view, anchor, vec2(380.0, 36.0));
+        let mut chosen: Option<MenuItem> = None;
+        egui::Area::new(Id::new("nv-ai-menu"))
+            .order(Order::Foreground)
+            .fixed_pos(pos)
+            .fade_in(false)
+            .constrain_to(view.viewport)
+            .show(ctx, |ui| {
+                popover_frame().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for item in MENU {
+                            let color = match running {
+                                Some(label) if label == item.label() => ACCENT,
+                                Some(_) => FAINT,
+                                None => INK,
+                            };
+                            if menu_button(ui, item.label(), color, running.is_none()).clicked() {
+                                chosen = Some(item);
+                            }
+                        }
+                    });
+                });
+            });
+        if let (Some(item), Some(selection)) = (chosen, selection) {
+            self.choose(ctx, item, selection);
+        }
+    }
+
+    fn choose(&mut self, ctx: &egui::Context, item: MenuItem, selection: Selection) {
+        match item {
+            MenuItem::Rewrite => self.start_ai(ctx, selection, Action::Rewrite),
+            MenuItem::Formal => self.start_ai(ctx, selection, Action::Formal),
+            MenuItem::Shorter => self.start_ai(ctx, selection, Action::Shorter),
+            MenuItem::Translate => {
+                self.input = Some(PromptInput {
+                    kind: InputKind::Translate,
+                    text: self.translate_to.clone(),
+                    selection,
+                    focus: true,
+                });
+            }
+            MenuItem::Ask => {
+                self.input = Some(PromptInput {
+                    kind: InputKind::Ask,
+                    text: String::new(),
+                    selection,
+                    focus: true,
+                });
+            }
+        }
+    }
+
+    fn show_input(&mut self, ctx: &egui::Context, view: &EditorView, anchor: Rect) {
+        let Some(mut input) = self.input.take() else {
+            return;
+        };
+        let pos = popover_pos(view, anchor, vec2(440.0, 40.0));
+        let mut submit = false;
+        egui::Area::new(Id::new("nv-ai-input"))
+            .order(Order::Foreground)
+            .fixed_pos(pos)
+            .fade_in(false)
+            .constrain_to(view.viewport)
+            .show(ctx, |ui| {
+                popover_frame()
+                    .inner_margin(Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (label, hint, width) = match input.kind {
+                                InputKind::Translate => ("Translate to", "Language", 150.0),
+                                InputKind::Ask => ("Ask", "What should Copilot do with the selection?", 300.0),
+                            };
+                            text_label(ui, label, FontId::proportional(13.5), MUTED);
+                            ui.add_space(10.0);
+                            let edit = egui::TextEdit::singleline(&mut input.text)
+                                .id(Id::new("nv-ai-input-text"))
+                                .frame(Frame::NONE)
+                                .font(FontId::proportional(13.5))
+                                .desired_width(width)
+                                .hint_text(hint)
+                                .show(ui);
+                            if input.focus {
+                                edit.response.request_focus();
+                                input.focus = false;
+                            }
+                            if edit.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                submit = true;
+                            }
+                            ui.add_space(6.0);
+                            if menu_button(ui, "\u{21b5}", ACCENT, true).clicked() {
+                                submit = true;
+                            }
+                        });
+                    });
+            });
+        let cancel = ctx.input(|i| i.key_pressed(Key::Escape));
+        let text = input.text.trim().to_owned();
+        if submit && !text.is_empty() {
+            let action = match input.kind {
+                InputKind::Translate => Action::Translate(text),
+                InputKind::Ask => Action::Ask(text),
+            };
+            self.start_ai(ctx, input.selection, action);
+        } else if cancel {
+            self.restore_selection(ctx, &input.selection);
+        } else {
+            self.input = Some(input);
+        }
+    }
+
+    fn show_review(&mut self, ctx: &egui::Context, view: &EditorView, anchor: Rect) {
+        let Some(op) = &self.op else {
+            return;
+        };
+        let done = op.done;
+        let text = op.text.clone();
+        let title = if done {
+            format!("{} \u{00b7} Copilot", op.action.label())
+        } else {
+            format!("{} \u{00b7} Copilot is writing\u{2026}", op.action.label())
+        };
+        let width = (view.viewport.width() * 0.7).clamp(300.0, 620.0);
+        let pos = popover_pos(view, anchor, vec2(width + 28.0, 150.0));
+        let (mut accept, mut copy, mut reject) = (false, false, false);
+        egui::Area::new(Id::new("nv-ai-review"))
+            .order(Order::Foreground)
+            .fixed_pos(pos)
+            .fade_in(false)
+            .constrain_to(view.viewport)
+            .show(ctx, |ui| {
+                popover_frame()
+                    .inner_margin(Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        ui.vertical(|ui| {
+                            text_label(ui, &title, FontId::proportional(11.5), MUTED);
+                            ui.add_space(6.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("nv-ai-review-scroll")
+                                .max_height(260.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    let galley = ui.painter().layout(text.clone(), FontId::proportional(15.0), INK, width - 10.0);
+                                    let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                                    ui.painter().galley(rect.min, galley, INK);
+                                });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if menu_button(ui, "Accept", if done { ACCENT } else { FAINT }, done).clicked() {
+                                    accept = true;
+                                }
+                                if menu_button(ui, "Copy", if done { INK } else { FAINT }, done).clicked() {
+                                    copy = true;
+                                }
+                                if menu_button(ui, if done { "Reject" } else { "Stop" }, INK, true).clicked() {
+                                    reject = true;
+                                }
+                                ui.add_space(10.0);
+                                text_label(ui, "Ctrl+Enter \u{00b7} Esc", FontId::proportional(11.5), FAINT);
+                            });
+                        });
+                    });
+            });
+        if accept {
+            self.accept_ai(ctx);
+        } else if copy {
+            ctx.copy_text(text);
+            self.status = Some(StatusMsg::info("Copied Copilot's text"));
+        } else if reject {
+            self.reject_ai(ctx);
+        }
+    }
+
+    fn start_ai(&mut self, ctx: &egui::Context, selection: Selection, action: Action) {
+        self.selection = None;
+        self.input = None;
+        let Some(tab) = self.tabs.iter().find(|t| t.meta.id == selection.tab_id) else {
+            return;
+        };
+        let original = textio::char_slice(&tab.text, &selection.range).to_owned();
+        if original.trim().is_empty() {
+            return;
+        }
+        if self.ai.is_none() {
+            match ai::Ai::spawn(ctx.clone()) {
+                Ok(worker) => self.ai = Some(worker),
+                Err(e) => {
+                    self.status = Some(StatusMsg::error(format!("AI unavailable: {e}")));
+                    return;
+                }
+            }
+        }
+        if let Action::Translate(language) = &action {
+            self.translate_to.clone_from(language);
+        }
+        self.next_request += 1;
+        let id = self.next_request;
+        let prompt = ai::build_prompt(&action, &original);
+        let sent = self.ai.as_ref().is_some_and(|worker| {
+            worker.send(ai::Command::Run {
+                id,
+                prompt,
+                original: original.clone(),
+            })
+        });
+        if sent {
+            self.op = Some(AiOp {
+                id,
+                tab_id: selection.tab_id,
+                action,
+                range: selection.range,
+                original,
+                text: String::new(),
+                done: false,
+            });
+        } else {
+            self.ai = None;
+            self.status = Some(StatusMsg::error("AI worker stopped \u{2014} try again"));
+        }
+    }
+
+    fn accept_ai(&mut self, ctx: &egui::Context) {
+        let Some(op) = self.op.take_if(|op| op.done) else {
+            return;
+        };
+        let Some(index) = self.tabs.iter().position(|t| t.meta.id == op.tab_id) else {
+            return;
+        };
+        let tab = &mut self.tabs[index];
+        let range = if textio::char_slice(&tab.text, &op.range) == op.original {
+            Some(op.range.clone())
+        } else {
+            textio::find_chars(&tab.text, &op.original)
+        };
+        let Some(range) = range else {
+            ctx.copy_text(op.text);
+            self.status = Some(StatusMsg::info(
+                "The text changed meanwhile \u{2014} Copilot's version is on the clipboard",
+            ));
+            return;
+        };
+        let before = tab.text.clone();
+        let bytes = textio::byte_range(&tab.text, &range);
+        tab.text.replace_range(bytes, &op.text);
+        let new_range = range.start..range.start + op.text.chars().count();
+        tab.rev += 1;
+        tab.ai_undo = Some(AiUndo {
+            before: before.clone(),
+            before_range: range.clone(),
+            after: tab.text.clone(),
+        });
+        // Make Ctrl+Z restore the original text in one step.
+        let id = editor_id(tab.meta.id);
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(cursor_range(&range), before));
+        undoer.add_undo(&(cursor_range(&new_range), tab.text.clone()));
+        state.set_undoer(undoer);
+        state.cursor.set_char_range(Some(cursor_range(&new_range)));
+        state.store(ctx, id);
+        self.focus_editor = true;
+        self.schedule_persist();
+    }
+
+    fn reject_ai(&mut self, ctx: &egui::Context) {
+        let Some(op) = self.op.take() else {
+            return;
+        };
+        if !op.done
+            && let Some(worker) = &self.ai
+        {
+            let _ = worker.send(ai::Command::Cancel { id: op.id });
+        }
+        self.restore_selection(ctx, &Selection {
+            tab_id: op.tab_id,
+            range: op.range,
+        });
+    }
+
+    fn restore_selection(&mut self, ctx: &egui::Context, selection: &Selection) {
+        let id = editor_id(selection.tab_id);
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(cursor_range(&selection.range)));
+        state.store(ctx, id);
+        self.selection = None;
+        self.focus_editor = true;
+    }
+
+    /// One-step undo of an accepted AI edit, even after the caret has moved.
+    fn ai_undo_shortcut(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        let Some(undo) = tab.ai_undo.take() else {
+            return;
+        };
+        if undo.after != tab.text {
+            return;
+        }
+        let id = editor_id(tab.meta.id);
+        let pressed = ctx.memory(|m| m.has_focus(id))
+            && ctx.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::COMMAND, Key::Z));
+        if !pressed {
+            tab.ai_undo = Some(undo);
+            return;
+        }
+        tab.text = undo.before;
+        tab.rev += 1;
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(cursor_range(&undo.before_range), tab.text.clone()));
+        state.set_undoer(undoer);
+        state.cursor.set_char_range(Some(cursor_range(&undo.before_range)));
+        state.store(ctx, id);
+        self.schedule_persist();
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Persistence
+
+    fn schedule_persist(&mut self) {
+        if self.persist_due.is_none() {
+            self.persist_due = Some(Instant::now() + PERSIST_DELAY);
+        }
+    }
+
+    fn persist_if_due(&mut self, ctx: &egui::Context) {
+        if let Some(due) = self.persist_due {
+            let now = Instant::now();
+            if now >= due {
+                self.persist_now();
+            } else {
+                ctx.request_repaint_after(due - now);
+            }
+        }
+    }
+
+    fn persist_now(&mut self) {
+        self.persist_due = None;
+        if self.exit_after_first_frame {
+            return;
+        }
+        for tab in &mut self.tabs {
+            tab.sync_backup();
+        }
+        let mut tabs: Vec<TabMeta> = Vec::new();
+        for tab in &mut self.tabs {
+            if tab.loaded && tab.meta.path.is_none() && !tab.meta.has_backup && tab.text.is_empty() {
+                continue; // nothing to remember about an empty untitled tab
+            }
+            tab.meta.title = tab.title();
+            tabs.push(tab.meta.clone());
+        }
+        tabs.extend(self.hidden.iter().cloned());
+        let session = Session {
+            version: 1,
+            next_id: self.next_id,
+            last_active: self.last_used.filter(|id| tabs.iter().any(|t| t.id == *id)),
+            translate_to: Some(self.translate_to.clone()),
+            window_size: self.window_size,
+            maximized: self.maximized,
+            tabs,
+        };
+        if let Err(e) = doc::save_session(&session) {
+            startup::log(&format!("saving the session failed: {e}"));
+        }
+    }
+}
+
+impl eframe::App for NoteVibe {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.startup_tick(&ctx);
+        self.poll_ai(&ctx);
+        self.poll_preload();
+        self.handle_dropped_files(&ctx);
+        self.handle_shortcuts(&ctx, frame);
+        self.track_window(&ctx);
+        self.edge = if self.native_frame { None } else { Self::resize_edge(&ctx) };
+        self.title_bar(ui, frame);
+        self.status_bar(ui);
+        self.editor(ui);
+        self.apply_edge(&ctx);
+        self.sync_window_title(&ctx);
+        if let Some(tab) = self.tabs.get(self.active)
+            && !tab.is_pristine()
+        {
+            self.last_used = Some(tab.meta.id);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.persist_now();
+        }
+        self.persist_if_due(&ctx);
+    }
+
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Windows clipboard text uses CRLF; the editor works with LF only.
+        for event in &mut raw_input.events {
+            if let egui::Event::Paste(text) = event
+                && text.contains('\r')
+            {
+                *text = textio::normalize_newlines(text);
+            }
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.persist_now();
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [1.0, 1.0, 1.0, 1.0]
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing helpers
+
+fn popover_frame() -> Frame {
+    Frame::new()
+        .fill(WHITE)
+        .stroke(Stroke::new(1.0, INK))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(Margin::symmetric(4, 2))
+}
+
+/// Below the anchor when there is room, otherwise above it; always inside the editor.
+fn popover_pos(view: &EditorView, anchor: Rect, size: Vec2) -> Pos2 {
+    let viewport = view.viewport;
+    let below = anchor.bottom() + 12.0;
+    let y = if below + size.y > viewport.bottom() - 6.0 {
+        (anchor.top() - size.y - 12.0).max(viewport.top() + 6.0)
+    } else {
+        below
+    };
+    let max_x = (viewport.right() - size.x - 8.0).max(viewport.left() + 8.0);
+    pos2(anchor.left().clamp(viewport.left() + 8.0, max_x), y)
+}
+
+fn menu_button(ui: &mut Ui, label: &str, color: Color32, enabled: bool) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(13.5), color);
+    let size = vec2(galley.size().x + 22.0, 30.0);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    if enabled && response.hovered() {
+        ui.painter()
+            .rect_filled(rect.shrink2(vec2(2.0, 3.0)), CornerRadius::same(3), HOVER);
+    }
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+fn text_label(ui: &mut Ui, text: &str, font: FontId, color: Color32) {
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, color);
+}
+
+fn elided(painter: &egui::Painter, text: &str, font: FontId, color: Color32, max_width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping::truncate_at_width(max_width.max(8.0));
+    painter.layout_job(job)
+}
+
+/// A thin red bar running under the selection while Copilot works.
+fn draw_progress(ctx: &egui::Context, view: &EditorView, anchor: Rect) {
+    let painter = ctx
+        .layer_painter(LayerId::new(Order::Foreground, Id::new("nv-ai-progress")))
+        .with_clip_rect(view.viewport);
+    let left = anchor.left();
+    let width = anchor.width().max(160.0);
+    let y = anchor.bottom() + 4.0;
+    painter.hline(left..=left + width, y, Stroke::new(2.0, HAIRLINE));
+    let phase = (ctx.input(|i| i.time) / 1.2).fract() as f32;
+    let segment = width * 0.32;
+    let start = left - segment + (width + segment) * phase;
+    let (from, to) = (start.max(left), (start + segment).min(left + width));
+    if to > from {
+        painter.hline(from..=to, y, Stroke::new(2.0, ACCENT));
+    }
+}
+
+fn spinner(painter: &egui::Painter, center: Pos2, time: f64) {
+    const DOTS: usize = 8;
+    let head = (time * 12.0) as usize % DOTS;
+    for i in 0..DOTS {
+        let angle = i as f32 / DOTS as f32 * TAU;
+        let age = (head + DOTS - i) % DOTS;
+        let alpha = 1.0 - age as f32 / DOTS as f32;
+        let point = center + vec2(angle.cos(), angle.sin()) * 5.0;
+        painter.circle_filled(point, 1.3, ACCENT.gamma_multiply(alpha.max(0.15)));
+    }
+}

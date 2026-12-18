@@ -1,2 +1,66 @@
 # NoteVibe
-Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot
+
+Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
+
+- **Starts instantly.** It opens on an empty page. The startup tab strip shows only the empty
+  tab, the name of the tab you used last, and a "↺ N more" button that brings back the rest of
+  your previous tabs. Tab text is read only when you open the tab. The last tab is read in the
+  background after the first frame, so opening it is instant.
+- **Plain text first, Markdown when you write it.** NoteVibe switches a tab to Markdown after you
+  type markers (`# `, `- `, `1. `, `> `, ` ``` `, `**bold**`, `[x]`) on two different lines.
+  Styling is applied in place: headings get larger, `#`, `-` and `**` stay visible but dimmed, and
+  the text itself never changes. Click the red **Markdown** pill to go back to plain text.
+  `.md` files open in Markdown mode.
+- **Copilot on any selection.** Select text to get **Rewrite · Formal · Shorter · Translate ·
+  Ask…**. The answer streams into a review card: **Accept** (Ctrl+Enter), **Copy** or **Reject**
+  (Esc). An accepted change is undone in one step with Ctrl+Z.
+- **Swiss design.** White page, black Segoe UI text, one red accent and tabs in the title bar.
+
+## Copilot
+
+NoteVibe uses the official [Copilot SDK for Rust](https://github.com/microsoft/copilot-sdk/tree/main/rust)
+(`copilot-sdk` crate) and hosts the Copilot runtime **in-process**. The runtime library ships in
+`copilot-runtime\` next to `notevibe.exe` and loads only on the first AI action, so it never slows
+startup and no child `copilot.exe` process is started.
+
+Sign-in reuses what you already have, in this order: the `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or
+`GITHUB_TOKEN` environment variables, then the `copilot login` or `gh auth login` credentials stored
+in Windows Credential Manager. Tokens are only held in memory. Set `NOTEVIBE_MODEL` to choose a
+model.
+
+## Keyboard
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+T / Ctrl+N | New tab |
+| Ctrl+O | Open (or drop files on the window) |
+| Ctrl+S / Ctrl+Shift+S | Save / Save as |
+| Ctrl+W | Close tab |
+| Ctrl+Shift+T | Restore all previous tabs |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+Shift+M | Toggle Markdown styling |
+| Ctrl+Enter / Esc | Accept / reject an AI suggestion |
+
+Unsaved text is kept across restarts in `%APPDATA%\NoteVibe` (`session.json` plus `tabs\*.txt`),
+so closing the window never loses work.
+
+## Build
+
+CI builds NoteVibe on GitHub Actions (`.github/workflows/build.yml`): clippy, a release build,
+tests, and the `NoteVibe-windows-x64` artifact (`notevibe.exe` plus `copilot-runtime\`).
+
+```powershell
+gh run download --repo iricigor/NoteVibe --name NoteVibe-windows-x64 --dir dist\NoteVibe
+.\dist\NoteVibe\notevibe.exe
+```
+
+To build locally you need Rust 1.94+ and the MSVC build tools: `cargo build --release`.
+
+## Diagnostics
+
+- `notevibe.exe --startup-log` appends process start → first painted frame timings to
+  `%LOCALAPPDATA%\NoteVibe\startup.log` (`--exit-after-first-frame` measures and exits).
+- `notevibe.exe --ai-selftest [formal|rewrite|shorter|"your request"]` starts the in-process
+  Copilot runtime, signs in, runs two actions and prints timings.
+- `notevibe.exe --native-frame` (or `NOTEVIBE_NATIVE_FRAME=1`) uses the standard Windows title bar.
+- Errors are logged to `%LOCALAPPDATA%\NoteVibe\notevibe.log`.

@@ -1,0 +1,78 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    env:
+      # copilot-sdk's build script downloads the pinned Copilot runtime package and extracts it
+      # here. It ships next to notevibe.exe and is loaded in-process on the first AI action.
+      COPILOT_CLI_EXTRACT_DIR: ${{ github.workspace }}\copilot-runtime
+      BUNDLED_CLI_CACHE_DIR: ${{ github.workspace }}\.copilot-download-cache
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache Copilot runtime download
+        uses: actions/cache@v4
+        with:
+          path: .copilot-download-cache
+          key: copilot-runtime-${{ runner.os }}-${{ hashFiles('Cargo.toml') }}
+
+      - name: Clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Test
+        run: cargo test --release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'dist\NoteVibe'
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          Copy-Item target\release\notevibe.exe $dist
+          $runtime = Join-Path $dist 'copilot-runtime'
+          Copy-Item -Recurse $env:COPILOT_CLI_EXTRACT_DIR $runtime
+          # copilot_runtime.dll is a byte-for-byte copy of runtime.node; ship a single copy.
+          if ((Test-Path "$runtime\runtime.node") -and (Test-Path "$runtime\copilot_runtime.dll")) {
+            Remove-Item "$runtime\copilot_runtime.dll"
+          }
+          Get-ChildItem $dist, $runtime | Format-Table Name, Length -AutoSize
+          $size = (Get-ChildItem -Recurse -File $dist | Measure-Object -Property Length -Sum).Sum
+          "notevibe.exe: {0:N2} MB, package: {1:N1} MB" -f ((Get-Item "$dist\notevibe.exe").Length / 1MB), ($size / 1MB)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoteVibe-windows-x64
+          path: dist/NoteVibe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cargo.lock
+          path: Cargo.lock

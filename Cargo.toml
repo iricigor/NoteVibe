@@ -1,0 +1,36 @@
+[package]
+name = "notevibe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Ultra-fast, minimal AI notepad for Windows with GitHub Copilot actions"
+repository = "https://github.com/iricigor/NoteVibe"
+publish = false
+
+[dependencies]
+# In-process Copilot runtime: the runtime library is loaded into NoteVibe's own process
+# on the first AI action. `bundled-cli` is off so the exe stays small; CI ships the
+# runtime library folder next to notevibe.exe instead.
+copilot-sdk = { version = "=2.0.16", default-features = false, features = ["in-process"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "clipboard"] }
+egui_system_font_provider = "0.38.1"
+memmap2 = "0.9"
+rfd = { version = "0.18", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security_Credentials",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+debug = false
+incremental = false
