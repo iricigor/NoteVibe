@@ -42,13 +42,13 @@ jobs:
           key: copilot-runtime-${{ runner.os }}-${{ hashFiles('Cargo.toml') }}
 
       - name: Clippy
-        run: cargo clippy --release --all-targets -- -D warnings
+        run: cargo clippy --locked --release --all-targets -- -D warnings
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --locked --release
 
       - name: Test
-        run: cargo test --release
+        run: cargo test --locked --release
 
       - name: Package
         shell: pwsh
@@ -71,8 +71,3 @@ jobs:
           name: NoteVibe-windows-x64
           path: dist/NoteVibe
           if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Cargo.lock
-          path: Cargo.lock

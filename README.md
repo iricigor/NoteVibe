@@ -54,7 +54,7 @@ gh run download --repo iricigor/NoteVibe --name NoteVibe-windows-x64 --dir dist\
 .\dist\NoteVibe\notevibe.exe
 ```
 
-To build locally you need Rust 1.94+ and the MSVC build tools: `cargo build --release`.
+To build locally you need Rust 1.94+ and the MSVC build tools: `cargo build --locked --release`.
 
 ## Diagnostics
 
