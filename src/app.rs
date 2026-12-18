@@ -827,7 +827,7 @@ impl NoteVibe {
     fn draw_tabs(&self, ui: &mut Ui, bar: Rect, right: f32, actions: &mut Vec<TabAction>) {
         let painter = ui.painter().clone();
         let regular = FontId::proportional(13.0);
-        let strong = FontId::unique(13.0, theme::semibold());
+        let strong = FontId::new(13.0, theme::semibold());
         let more_font = FontId::proportional(12.5);
         let more_label =
             (!self.hidden.is_empty()).then(|| format!("\u{21ba} {} more", self.hidden.len()));
@@ -1053,7 +1053,7 @@ impl NoteVibe {
                         label
                     }
                     Mode::Markdown => {
-                        let galley = painter.layout_no_wrap("Markdown".to_owned(), FontId::unique(11.5, theme::semibold()), WHITE);
+                        let galley = painter.layout_no_wrap("Markdown".to_owned(), FontId::new(11.5, theme::semibold()), WHITE);
                         let pill = Rect::from_min_size(pos2(x, y - 9.0), vec2(galley.size().x + 16.0, 18.0));
                         painter.rect_filled(pill, CornerRadius::same(9), ACCENT);
                         painter.galley(pill.center() - galley.size() / 2.0, galley, WHITE);
@@ -1090,7 +1090,7 @@ impl NoteVibe {
 
                 let mark = Rect::from_min_size(pos2(bar.right() - 30.0, y - 9.0), vec2(18.0, 18.0));
                 painter.rect_filled(mark, CornerRadius::same(2), ACCENT);
-                painter.text(mark.center(), Align2::CENTER_CENTER, "AI", FontId::unique(9.5, theme::bold()), WHITE);
+                painter.text(mark.center(), Align2::CENTER_CENTER, "AI", FontId::new(9.5, theme::bold()), WHITE);
                 let mark_response = ui.interact(mark.expand(2.0), Id::unique("nv-ai-mark"), Sense::hover());
                 mark_response.on_hover_text(self.ai_tooltip());
                 let mut right = mark.left() - 12.0;
@@ -1783,7 +1783,7 @@ fn elided(painter: &egui::Painter, text: &str, font: FontId, color: Color32, max
 /// A thin red bar running under the selection while Copilot works.
 fn draw_progress(ctx: &egui::Context, view: &EditorView, anchor: Rect) {
     let painter = ctx
-        .layer_painter(LayerId::unique(Order::Foreground, Id::unique("nv-ai-progress")))
+        .layer_painter(LayerId::new(Order::Foreground, Id::unique("nv-ai-progress")))
         .with_clip_rect(view.viewport);
     let left = anchor.left();
     let width = anchor.width().max(160.0);
