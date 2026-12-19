@@ -116,35 +116,35 @@ fn heading_metrics(level: u8) -> (f32, f32) {
     }
 }
 
-fn text_format(span: Span, highlighted: bool) -> TextFormat {
+fn text_format(span: Span, highlighted: bool, colors: theme::Palette) -> TextFormat {
     let body = FontId::proportional(BODY_SIZE);
     let mono = FontId::monospace(BODY_SIZE - 1.0);
     let (font_id, color, line_height) = match span {
-        Span::Body | Span::Link => (body, theme::INK, BODY_LINE),
-        Span::Dim => (body, theme::FAINT, BODY_LINE),
-        Span::Quote => (body, theme::QUOTE, BODY_LINE),
+        Span::Body | Span::Link => (body, colors.ink, BODY_LINE),
+        Span::Dim => (body, colors.faint, BODY_LINE),
+        Span::Quote => (body, colors.quote, BODY_LINE),
         Span::Heading(level) => {
             let (size, line) = heading_metrics(level);
-            (FontId::new(size, BOLD.clone()), theme::INK, line)
+            (FontId::new(size, BOLD.clone()), colors.ink, line)
         }
         Span::HeadingDim(level) => {
             let (size, line) = heading_metrics(level);
-            (FontId::proportional(size), theme::FAINT, line)
+            (FontId::proportional(size), colors.faint, line)
         }
-        Span::Bold => (FontId::new(BODY_SIZE, BOLD.clone()), theme::INK, BODY_LINE),
-        Span::Italic => (FontId::new(BODY_SIZE, ITALIC.clone()), theme::INK, BODY_LINE),
-        Span::Code | Span::CodeBlock => (mono, theme::INK, BODY_LINE),
-        Span::CodeDim => (mono, theme::FAINT, BODY_LINE),
+        Span::Bold => (FontId::new(BODY_SIZE, BOLD.clone()), colors.ink, BODY_LINE),
+        Span::Italic => (FontId::new(BODY_SIZE, ITALIC.clone()), colors.ink, BODY_LINE),
+        Span::Code | Span::CodeBlock => (mono, colors.ink, BODY_LINE),
+        Span::CodeDim => (mono, colors.faint, BODY_LINE),
     };
     let background = if highlighted {
-        theme::SELECTION
+        colors.selection
     } else if span == Span::Code {
-        theme::CODE_BG
+        colors.code_bg
     } else {
         Color32::TRANSPARENT
     };
     let underline = if span == Span::Link {
-        Stroke::new(1.0, theme::FAINT)
+        Stroke::new(1.0, colors.faint)
     } else {
         Stroke::NONE
     };
@@ -165,6 +165,7 @@ pub fn layout_job(
     markdown: bool,
     wrap_width: f32,
     highlight: Option<&Range<usize>>,
+    colors: theme::Palette,
 ) -> LayoutJob {
     let mut job = LayoutJob {
         wrap: TextWrapping::wrap_at_width(wrap_width),
@@ -173,17 +174,17 @@ pub fn layout_job(
     };
     let highlight = highlight.map(|chars| textio::byte_range(text, chars));
     if markdown {
-        emit(&mut job, text, &spans(text), highlight.as_ref());
+        emit(&mut job, text, &spans(text), highlight.as_ref(), colors);
     } else {
-        emit(&mut job, text, &[(0..text.len(), Span::Body)], highlight.as_ref());
+        emit(&mut job, text, &[(0..text.len(), Span::Body)], highlight.as_ref(), colors);
     }
     if job.sections.is_empty() {
-        job.append("", 0.0, text_format(Span::Body, false));
+        job.append("", 0.0, text_format(Span::Body, false, colors));
     }
     job
 }
 
-fn emit(job: &mut LayoutJob, text: &str, spans: &[(Range<usize>, Span)], highlight: Option<&Range<usize>>) {
+fn emit(job: &mut LayoutJob, text: &str, spans: &[(Range<usize>, Span)], highlight: Option<&Range<usize>>, colors: theme::Palette) {
     for (range, span) in spans {
         let mut start = range.start;
         let end = range.end.min(text.len());
@@ -197,13 +198,13 @@ fn emit(job: &mut LayoutJob, text: &str, spans: &[(Range<usize>, Span)], highlig
             let from = h.start.max(start);
             let to = h.end.min(end);
             if start < from {
-                job.append(&text[start..from], 0.0, text_format(*span, false));
+                job.append(&text[start..from], 0.0, text_format(*span, false, colors));
             }
-            job.append(&text[from..to], 0.0, text_format(*span, true));
+            job.append(&text[from..to], 0.0, text_format(*span, true, colors));
             start = to;
         }
         if start < end {
-            job.append(&text[start..end], 0.0, text_format(*span, false));
+            job.append(&text[start..end], 0.0, text_format(*span, false, colors));
         }
     }
 }
@@ -395,11 +396,25 @@ mod tests {
 
     #[test]
     fn highlight_splits_sections() {
-        let job = layout_job("hello world", false, 100.0, Some(&(6..11)));
+        let colors = theme::Palette::new(false);
+        let job = layout_job("hello world", false, 100.0, Some(&(6..11)), colors);
         assert_eq!(job.sections.len(), 2);
-        assert_eq!(job.sections[1].format.background, theme::SELECTION);
-        let empty = layout_job("", true, 100.0, None);
+        assert_eq!(job.sections[1].format.background, colors.selection);
+        let empty = layout_job("", true, 100.0, None, colors);
         assert_eq!(empty.sections.len(), 1);
+    }
+
+    #[test]
+    fn dark_layout_styles_every_span_without_changing_text() {
+        let text = "# Title\n**bold** and `code`\n> quote\n[link](url)";
+        let colors = theme::Palette::new(true);
+        let job = layout_job(text, true, 400.0, Some(&(2..7)), colors);
+        assert_eq!(job.text, text);
+        assert!(job.sections.iter().any(|s| s.format.background == colors.selection));
+        assert!(job.sections.iter().any(|s| s.format.background == colors.code_bg));
+        assert!(job.sections.iter().all(|s| {
+            [colors.ink, colors.faint, colors.quote].contains(&s.format.color)
+        }));
     }
 
     #[test]

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::markdown::Detector;
 use crate::startup;
 use crate::textio::{self, Encoding};
+use crate::theme::Appearance;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,6 +46,7 @@ pub struct Session {
     pub translate_to: Option<String>,
     pub window_size: Option<[f32; 2]>,
     pub maximized: bool,
+    pub appearance: Appearance,
     pub tabs: Vec<TabMeta>,
 }
 
@@ -317,6 +319,7 @@ mod tests {
             translate_to: Some("German".into()),
             window_size: Some([900.0, 600.0]),
             maximized: false,
+            appearance: Appearance::Dark,
             tabs: vec![TabMeta {
                 id: 3,
                 title: "release notes".into(),
@@ -333,6 +336,7 @@ mod tests {
         let partial: Session = serde_json::from_str(r#"{"tabs":[{"id":1}]}"#).unwrap();
         assert_eq!(partial.tabs[0].id, 1);
         assert_eq!(partial.tabs[0].mode, Mode::Plain);
+        assert_eq!(partial.appearance, Appearance::System);
     }
 
     #[test]

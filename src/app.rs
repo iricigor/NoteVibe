@@ -20,9 +20,9 @@ use crate::ink_sprite::InkSprite;
 use crate::markdown;
 use crate::startup::{self, Milestones};
 use crate::textio;
-use crate::theme::{self, ACCENT, FAINT, HAIRLINE, HOVER, INK, MUTED, SOFT, WHITE};
+use crate::theme::{self, ACCENT, Appearance, WHITE};
 
-const TITLE_H: f32 = 40.0;
+const TITLE_H: f32 = 46.0;
 const STATUS_H: f32 = 28.0;
 const WINDOW_BUTTON_W: f32 = 46.0;
 const RESIZE_EDGE: f32 = 5.0;
@@ -109,6 +109,9 @@ enum TabAction {
     Minimize,
     ToggleMaximize,
     CloseWindow,
+    Open,
+    Save,
+    SaveAs,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,6 +195,13 @@ pub struct NoteVibe {
     window_size: Option<[f32; 2]>,
     maximized: bool,
     window_title: String,
+    appearance: Appearance,
+    appearance_open: bool,
+    appearance_anchor: Rect,
+    hub_open: bool,
+    hub_focus: bool,
+    hub_prompt: String,
+    hub_anchor: Rect,
 
     milestones: Milestones,
     startup_log: bool,
@@ -217,7 +227,7 @@ pub struct NoteVibe {
 impl NoteVibe {
     pub fn new(cc: &eframe::CreationContext<'_>, launch: LaunchOptions, session: Session) -> Self {
         let window_ready = startup::ms_since_process_start();
-        theme::install(&cc.egui_ctx);
+        theme::install(&cc.egui_ctx, session.appearance);
 
         let max_id = session.tabs.iter().map(|t| t.id).max().unwrap_or(0);
         let mut previous = session.tabs;
@@ -241,6 +251,13 @@ impl NoteVibe {
             window_size: session.window_size,
             maximized: session.maximized,
             window_title: String::new(),
+            appearance: session.appearance,
+            appearance_open: false,
+            appearance_anchor: Rect::NOTHING,
+            hub_open: false,
+            hub_focus: false,
+            hub_prompt: String::new(),
+            hub_anchor: Rect::NOTHING,
             milestones: Milestones {
                 main: launch.main_ms,
                 window_ready,
@@ -456,6 +473,7 @@ impl NoteVibe {
     }
 
     fn after_tab_change(&mut self) {
+        self.hub_open = false;
         self.focus_editor = true;
         self.selection = None;
         self.input = None;
@@ -675,6 +693,9 @@ impl NoteVibe {
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
             }
             TabAction::CloseWindow => ctx.send_viewport_cmd(ViewportCommand::Close),
+            TabAction::Open => self.open_dialog(frame),
+            TabAction::Save => { self.save(self.active, false, frame); }
+            TabAction::SaveAs => { self.save(self.active, true, frame); }
         }
     }
 
@@ -685,6 +706,14 @@ impl NoteVibe {
         let command = Modifiers::COMMAND;
         let command_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let pressed = |modifiers: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(modifiers, key));
+        if (self.hub_open || self.appearance_open) && pressed(Modifiers::NONE, Key::Escape) {
+            self.hub_open = false;
+            self.appearance_open = false;
+            self.focus_editor = true;
+        }
+        if pressed(command, Key::K) {
+            self.toggle_hub();
+        }
         // Most specific first: consume_key ignores extra Shift.
         if pressed(command_shift, Key::S) {
             self.save(self.active, true, frame);
@@ -797,20 +826,36 @@ impl NoteVibe {
     // Title bar with tabs
 
     fn title_bar(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        let colors = theme::palette(ui.ctx());
         let mut actions: Vec<TabAction> = Vec::new();
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
         let on_edge = self.edge.is_some();
         egui::Panel::top("nv-titlebar")
             .exact_size(TITLE_H)
             .show_separator_line(false)
-            .frame(Frame::NONE.fill(WHITE))
+            .frame(Frame::NONE.fill(colors.title))
             .show(ui, |ui| {
                 let bar = ui.max_rect();
                 let drag = ui.interact(bar, Id::unique("nv-titlebar-drag"), Sense::click_and_drag());
                 ui.painter()
-                    .hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, HAIRLINE));
+                    .hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, colors.hairline));
                 let buttons_w = if self.native_frame { 0.0 } else { WINDOW_BUTTON_W * 3.0 };
-                self.draw_tabs(ui, bar, bar.right() - buttons_w - 12.0, &mut actions);
+                let theme_rect = Rect::from_min_size(
+                    pos2(bar.right() - buttons_w - 44.0, bar.top() + 7.0),
+                    vec2(32.0, 32.0),
+                );
+                let response = ui.interact(theme_rect, Id::unique("nv-appearance"), Sense::click());
+                if response.hovered() || self.appearance_open {
+                    ui.painter().rect_filled(theme_rect, CornerRadius::same(8), colors.hover);
+                }
+                draw_theme_icon(ui.painter(), theme_rect.center(), ui.visuals().dark_mode, colors.ink);
+                self.appearance_anchor = theme_rect;
+                if response.clicked() {
+                    self.appearance_open = !self.appearance_open;
+                    self.hub_open = false;
+                }
+                response.on_hover_text("Appearance: System / Light / Dark");
+                self.draw_tabs(ui, bar, theme_rect.left() - 12.0, &mut actions);
                 if !self.native_frame {
                     Self::draw_window_buttons(ui, bar, maximized, &mut actions);
                     if !on_edge {
@@ -828,6 +873,23 @@ impl NoteVibe {
     }
 
     fn draw_tabs(&self, ui: &mut Ui, bar: Rect, right: f32, actions: &mut Vec<TabAction>) {
+        ui.painter().text(pos2(bar.left() + 20.0, bar.center().y), Align2::CENTER_CENTER,
+            "N", FontId::new(19.0, theme::bold()), ACCENT);
+        let clip = Rect::from_min_max(pos2(bar.left() + 40.0, bar.top()), pos2(right, bar.bottom()));
+        let mut clipped = ui.new_child(egui::UiBuilder::new().max_rect(clip));
+        clipped.set_clip_rect(clip);
+        egui::ScrollArea::horizontal()
+            .id_salt("nv-title-tabs")
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(&mut clipped, |ui| {
+                let row = Rect::from_min_size(ui.cursor().min, clip.size());
+                self.draw_tab_contents(ui, row, actions);
+            });
+    }
+
+    fn draw_tab_contents(&self, ui: &mut Ui, bar: Rect, actions: &mut Vec<TabAction>) {
+        let colors = theme::palette(ui.ctx());
         let painter = ui.painter().clone();
         let regular = FontId::proportional(13.0);
         let strong = FontId::new(13.0, theme::semibold());
@@ -836,19 +898,19 @@ impl NoteVibe {
             (!self.hidden.is_empty()).then(|| format!("\u{21ba} {} more", self.hidden.len()));
         let more_w = more_label.as_ref().map_or(0.0, |label| {
             painter
-                .layout_no_wrap(label.clone(), more_font.clone(), MUTED)
+                .layout_no_wrap(label.clone(), more_font.clone(), colors.muted)
                 .size()
                 .x
                 + 22.0
         });
-        let mut x = bar.left() + 8.0;
-        let available = (right - x - 40.0 - more_w).max(80.0);
+        let mut x = bar.left();
+        let available = (bar.width() - 40.0 - more_w - 4.0 * self.tabs.len() as f32).max(80.0);
 
         let titles: Vec<String> = self.tabs.iter().map(Tab::title).collect();
         let natural: Vec<f32> = titles
             .iter()
             .map(|title| {
-                painter.layout_no_wrap(title.clone(), strong.clone(), INK).size().x
+                painter.layout_no_wrap(title.clone(), strong.clone(), colors.ink).size().x
                     + TAB_PAD * 2.0
                     + TAB_CLOSE_W
             })
@@ -858,10 +920,13 @@ impl NoteVibe {
 
         for (index, tab) in self.tabs.iter().enumerate() {
             let width = (natural[index] * scale).clamp(56.0, 240.0);
-            let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(width, bar.height() - 1.0));
-            x += width;
+            let rect = Rect::from_min_size(pos2(x, bar.top() + 7.0), vec2(width, bar.height() - 14.0));
+            x += width + 4.0;
             let is_active = index == self.active;
             let response = ui.interact(rect, Id::unique(("nv-tab", tab.meta.id)), Sense::click());
+            if is_active && self.focus_editor {
+                response.scroll_to_me(Some(egui::Align::Center));
+            }
             let close_rect = Rect::from_center_size(
                 pos2(rect.right() - TAB_PAD / 2.0 - TAB_CLOSE_W / 2.0 + 2.0, rect.center().y),
                 vec2(18.0, 18.0),
@@ -875,7 +940,10 @@ impl NoteVibe {
                 actions.push(TabAction::Close(index));
             }
 
-            let color = if is_active || hovered { INK } else { SOFT };
+            if is_active || hovered {
+                painter.rect_filled(rect, CornerRadius::same(9), colors.hover);
+            }
+            let color = if is_active || hovered { colors.ink } else { colors.soft };
             let font = if is_active { strong.clone() } else { regular.clone() };
             let text_w = width - TAB_PAD - TAB_CLOSE_W - 8.0;
             let galley = elided(&painter, &titles[index], font, color, text_w);
@@ -886,25 +954,15 @@ impl NoteVibe {
             );
             if hovered {
                 if close.hovered() {
-                    painter.rect_filled(close_rect, CornerRadius::same(3), HOVER);
+                    painter.rect_filled(close_rect, CornerRadius::same(4), colors.background);
                 }
                 let c = close_rect.center();
                 let s = 3.5;
-                let stroke = Stroke::new(1.2, INK);
+                let stroke = Stroke::new(1.2, colors.ink);
                 painter.line_segment([c + vec2(-s, -s), c + vec2(s, s)], stroke);
                 painter.line_segment([c + vec2(-s, s), c + vec2(s, -s)], stroke);
             } else if tab.is_dirty() {
-                painter.circle_filled(close_rect.center(), 3.0, SOFT);
-            }
-            if is_active {
-                painter.rect_filled(
-                    Rect::from_min_max(pos2(rect.left(), bar.bottom() - 2.0), pos2(rect.right(), bar.bottom())),
-                    CornerRadius::ZERO,
-                    ACCENT,
-                );
-            } else if index + 1 != self.active && index + 1 < self.tabs.len() {
-                let y = rect.center().y;
-                painter.vline(rect.right(), (y - 8.0)..=(y + 8.0), Stroke::new(1.0, HAIRLINE));
+                painter.circle_filled(close_rect.center(), 3.0, ACCENT);
             }
             if tab.meta.path.is_some() || titles[index].ends_with('\u{2026}') {
                 let tip = tab
@@ -919,10 +977,10 @@ impl NoteVibe {
         let plus = Rect::from_min_size(pos2(x + 4.0, bar.top() + 5.0), vec2(30.0, bar.height() - 11.0));
         let plus_response = ui.interact(plus, Id::unique("nv-new-tab"), Sense::click());
         if plus_response.hovered() {
-            painter.rect_filled(plus, CornerRadius::same(4), HOVER);
+            painter.rect_filled(plus, CornerRadius::same(7), colors.hover);
         }
         let c = plus.center();
-        let stroke = Stroke::new(1.2, INK);
+        let stroke = Stroke::new(1.2, colors.ink);
         painter.hline((c.x - 6.0)..=(c.x + 6.0), c.y, stroke);
         painter.vline(c.x, (c.y - 6.0)..=(c.y + 6.0), stroke);
         if plus_response.clicked() {
@@ -930,16 +988,18 @@ impl NoteVibe {
         }
         plus_response.on_hover_text("New tab (Ctrl+T)");
 
+        let mut end = plus.right();
         if let Some(label) = more_label {
-            let galley = painter.layout_no_wrap(label, more_font, MUTED);
+            let galley = painter.layout_no_wrap(label, more_font, colors.muted);
             let rect = Rect::from_min_size(
                 pos2(plus.right() + 6.0, bar.top() + 7.0),
                 vec2(galley.size().x + 16.0, bar.height() - 15.0),
             );
             let response = ui.interact(rect, Id::unique("nv-more-tabs"), Sense::click());
-            let color = if response.hovered() { INK } else { MUTED };
+            end = rect.right();
+            let color = if response.hovered() { colors.ink } else { colors.muted };
             if response.hovered() {
-                painter.rect_filled(rect, CornerRadius::same(4), HOVER);
+                painter.rect_filled(rect, CornerRadius::same(4), colors.hover);
             }
             painter.galley_with_override_text_color(
                 pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
@@ -963,9 +1023,11 @@ impl NoteVibe {
                 names.join("\n")
             ));
         }
+        ui.allocate_space(vec2(end - bar.left(), bar.height()));
     }
 
     fn draw_window_buttons(ui: &mut Ui, bar: Rect, maximized: bool, actions: &mut Vec<TabAction>) {
+        let colors = theme::palette(ui.ctx());
         let painter = ui.painter().clone();
         let buttons = [WindowButton::Minimize, WindowButton::Maximize, WindowButton::Close];
         for (slot, kind) in buttons.into_iter().enumerate() {
@@ -975,10 +1037,10 @@ impl NoteVibe {
             let hovered = response.hovered();
             let background = match (kind, hovered) {
                 (WindowButton::Close, true) => ACCENT,
-                (_, true) => HOVER,
-                _ => WHITE,
+                (_, true) => colors.hover,
+                _ => colors.title,
             };
-            let fg = if kind == WindowButton::Close && hovered { WHITE } else { INK };
+            let fg = if kind == WindowButton::Close && hovered { WHITE } else { colors.ink };
             if hovered {
                 painter.rect_filled(rect, CornerRadius::ZERO, background);
             }
@@ -1032,16 +1094,17 @@ impl NoteVibe {
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {
+        let colors = theme::palette(ui.ctx());
         let mut toggle = false;
-        let mut ask = false;
+        let mut toggle_hub = false;
         egui::Panel::bottom("nv-status")
             .exact_size(STATUS_H)
             .show_separator_line(false)
-            .frame(Frame::NONE.fill(WHITE))
+            .frame(Frame::NONE.fill(colors.background))
             .show(ui, |ui| {
                 let bar = ui.max_rect();
                 let painter = ui.painter().clone();
-                painter.hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, HAIRLINE));
+                painter.hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, colors.hairline));
                 let small = FontId::proportional(12.0);
                 let y = bar.center().y;
                 let tab = &self.tabs[self.active];
@@ -1050,9 +1113,9 @@ impl NoteVibe {
 
                 let mode_rect = match tab.meta.mode {
                     Mode::Plain => {
-                        let label = painter.text(pos2(x, y), Align2::LEFT_CENTER, "Plain text", small.clone(), MUTED);
-                        let dot = painter.text(pos2(label.right() + 7.0, y), Align2::LEFT_CENTER, "\u{00b7}", small.clone(), MUTED);
-                        let enc = painter.text(pos2(dot.right() + 7.0, y), Align2::LEFT_CENTER, encoding, small.clone(), MUTED);
+                        let label = painter.text(pos2(x, y), Align2::LEFT_CENTER, "Plain text", small.clone(), colors.muted);
+                        let dot = painter.text(pos2(label.right() + 7.0, y), Align2::LEFT_CENTER, "\u{00b7}", small.clone(), colors.muted);
+                        let enc = painter.text(pos2(dot.right() + 7.0, y), Align2::LEFT_CENTER, encoding, small.clone(), colors.muted);
                         x = enc.right();
                         label
                     }
@@ -1066,14 +1129,14 @@ impl NoteVibe {
                         } else {
                             "click to switch to plain text"
                         };
-                        let text = painter.text(pos2(pill.right() + 10.0, y), Align2::LEFT_CENTER, hint, small.clone(), MUTED);
+                        let text = painter.text(pos2(pill.right() + 10.0, y), Align2::LEFT_CENTER, hint, small.clone(), colors.muted);
                         x = text.right();
                         pill.union(text)
                     }
                 };
                 let mode = ui.interact(mode_rect.expand(3.0), Id::unique("nv-mode"), Sense::click());
                 if mode.hovered() {
-                    painter.hline(mode_rect.x_range(), mode_rect.bottom() + 1.0, Stroke::new(1.0, FAINT));
+                    painter.hline(mode_rect.x_range(), mode_rect.bottom() + 1.0, Stroke::new(1.0, colors.faint));
                 }
                 if mode.clicked() {
                     toggle = true;
@@ -1084,28 +1147,29 @@ impl NoteVibe {
                 });
 
                 if self.ai_busy() {
-                    let dot = painter.text(pos2(x + 7.0, y), Align2::LEFT_CENTER, "\u{00b7}", small.clone(), MUTED);
+                    let dot = painter.text(pos2(x + 7.0, y), Align2::LEFT_CENTER, "\u{00b7}", small.clone(), colors.muted);
                     let center = pos2(dot.right() + 14.0, y);
                     spinner(&painter, center, ui.input(|i| i.time));
-                    painter.text(pos2(center.x + 11.0, y), Align2::LEFT_CENTER, "AI working\u{2026}", small.clone(), INK);
+                    painter.text(pos2(center.x + 11.0, y), Align2::LEFT_CENTER, "AI working\u{2026}", small.clone(), colors.ink);
                     x = center.x + 90.0;
                     ui.ctx().request_repaint();
                 }
 
                 let mark = Rect::from_center_size(pos2(bar.right() - 22.0, y), vec2(28.0, 26.0));
+                self.hub_anchor = mark;
                 if let Some(response) = self.ink_sprite.show(ui, mark) {
-                    ask = response.clicked();
-                    response.on_hover_text(format!("{}\nClick to ask about selected text.", self.ai_tooltip()));
+                    toggle_hub = response.clicked();
+                    response.on_hover_text(format!("AI & file commands (Ctrl+K)\n{}", self.ai_tooltip()));
                 }
                 let mut right = mark.left() - 12.0;
                 if tab.meta.mode == Mode::Markdown {
-                    let enc = painter.text(pos2(right, y), Align2::RIGHT_CENTER, encoding, small.clone(), MUTED);
+                    let enc = painter.text(pos2(right, y), Align2::RIGHT_CENTER, encoding, small.clone(), colors.muted);
                     right = enc.left() - 12.0;
                 }
                 if let Some(message) = &self.status
                     && Instant::now() < message.until
                 {
-                    let color = if message.error { ACCENT } else { MUTED };
+                    let color = if message.error { ACCENT } else { colors.muted };
                     let galley = elided(&painter, &message.text, small, color, (right - x - 24.0).max(40.0));
                     painter.galley(pos2(right - galley.size().x, y - galley.size().y / 2.0), galley, color);
                 }
@@ -1113,17 +1177,8 @@ impl NoteVibe {
         if toggle {
             self.toggle_mode();
         }
-        if ask && self.op.is_none() {
-            ui.ctx().request_repaint();
-            if let Some(selection) = self.selection.clone()
-                && selection.tab_id == self.tabs[self.active].meta.id
-            {
-                ui.ctx().memory_mut(|m| m.surrender_focus(editor_id(selection.tab_id)));
-                self.choose(ui.ctx(), MenuItem::Ask, selection);
-            } else {
-                self.status = Some(StatusMsg::info("Select text, then click the ink sprite to ask Copilot"));
-                self.focus_editor = true;
-            }
+        if toggle_hub {
+            self.toggle_hub();
         }
         if let Some(message) = &self.status {
             let now = Instant::now();
@@ -1136,10 +1191,149 @@ impl NoteVibe {
     }
 
     // -----------------------------------------------------------------------------------------
+    // On-demand command surfaces
+
+    fn toggle_hub(&mut self) {
+        self.hub_open = !self.hub_open;
+        self.hub_focus = self.hub_open;
+        self.appearance_open = false;
+        self.input = None;
+        self.focus_editor = !self.hub_open;
+    }
+
+    fn show_appearance(&mut self, ctx: &egui::Context) {
+        if !self.appearance_open {
+            return;
+        }
+        let mut chosen = self.appearance;
+        let area = egui::Area::new(Id::unique("nv-appearance-menu"))
+            .order(Order::Foreground)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(self.appearance_anchor.right_bottom() + vec2(0.0, 8.0))
+            .fade_in(false)
+            .show(ctx, |ui| {
+                popover_frame(ctx).inner_margin(10).show(ui, |ui| {
+                    ui.set_min_width(132.0);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label("Appearance");
+                    ui.separator();
+                    for (value, label) in [
+                        (Appearance::System, "System"),
+                        (Appearance::Light, "Light"),
+                        (Appearance::Dark, "Dark"),
+                    ] {
+                        if ui.selectable_value(&mut chosen, value, label).clicked() {
+                            self.appearance_open = false;
+                        }
+                    }
+                });
+            });
+        if chosen != self.appearance {
+            self.appearance = chosen;
+            chosen.apply(ctx);
+            self.schedule_persist();
+        }
+        if clicked_outside(ctx, area.response.rect, self.appearance_anchor) {
+            self.appearance_open = false;
+        }
+    }
+
+    fn show_hub(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if !self.hub_open {
+            return;
+        }
+        let colors = theme::palette(ctx);
+        let tab = &self.tabs[self.active];
+        let target = hub_target(tab, self.selection.as_ref());
+        let has_selection = self.selection.as_ref().is_some_and(|s| s.tab_id == tab.meta.id);
+        let context = if has_selection {
+            "Using selection"
+        } else if tab.text.is_empty() {
+            "Write something new"
+        } else {
+            "Using whole note"
+        };
+        let can_ask = self.op.is_none();
+        let can_transform = can_ask && !textio::char_slice(&tab.text, &target.range).trim().is_empty();
+        let mut submit = false;
+        let mut chosen = None;
+        let mut command = None;
+        let area = egui::Area::new(Id::unique("nv-command-hub"))
+            .order(Order::Foreground)
+            .pivot(Align2::RIGHT_BOTTOM)
+            .fixed_pos(self.hub_anchor.right_top() - vec2(0.0, 8.0))
+            .fade_in(false)
+            .show(ctx, |ui| {
+                popover_frame(ctx).inner_margin(14).show(ui, |ui| {
+                    ui.set_width((ctx.content_rect().width() - 56.0).clamp(240.0, 380.0));
+                    ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
+                    text_label(ui, "Ask Copilot", FontId::new(14.0, theme::semibold()), colors.ink);
+                    let edit = ui.add_enabled(
+                        can_ask,
+                        egui::TextEdit::singleline(&mut self.hub_prompt)
+                            .id(Id::unique("nv-hub-prompt"))
+                            .desired_width(ui.available_width())
+                            .hint_text("Ask AI..."),
+                    );
+                    if self.hub_focus && can_ask {
+                        edit.request_focus();
+                        self.hub_focus = false;
+                    }
+                    submit |= edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.horizontal(|ui| {
+                        text_label(ui, context, FontId::proportional(11.5), colors.muted);
+                        submit |= ui.add_enabled(
+                            can_ask && !self.hub_prompt.trim().is_empty(),
+                            egui::Button::new("Send"),
+                        ).clicked();
+                    });
+                    if !can_ask {
+                        ui.label("Accept or reject the current suggestion first.");
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for item in [MenuItem::Rewrite, MenuItem::Shorter, MenuItem::Translate] {
+                            if menu_button(ui, item.label(), if can_transform { colors.ink } else { colors.faint }, can_transform).clicked() {
+                                chosen = Some(item);
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, shortcut, action) in [
+                            ("New", "Ctrl+N", TabAction::New),
+                            ("Open...", "Ctrl+O", TabAction::Open),
+                            ("Save", "Ctrl+S", TabAction::Save),
+                            ("Save as...", "Ctrl+Shift+S", TabAction::SaveAs),
+                        ] {
+                            if menu_button(ui, label, colors.ink, true).on_hover_text(shortcut).clicked() {
+                                command = Some(action);
+                            }
+                        }
+                    });
+                });
+            });
+        if let Some(action) = command {
+            self.hub_open = false;
+            self.focus_editor = true;
+            self.apply(action, ctx, frame);
+        } else if let Some(item) = chosen {
+            self.hub_open = false;
+            self.choose(ctx, item, target);
+        } else if submit && can_ask && !self.hub_prompt.trim().is_empty() {
+            let request = self.hub_prompt.trim().to_owned();
+            self.start_ai(ctx, target, Action::Ask(request));
+            self.hub_prompt.clear();
+        } else if clicked_outside(ctx, area.response.rect, self.hub_anchor) {
+            self.hub_open = false;
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
     // Editor and AI overlay
 
     fn editor(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        let colors = theme::palette(&ctx);
         self.ensure_loaded(self.active);
         self.handle_ai_keys(&ctx);
         self.ai_undo_shortcut(&ctx);
@@ -1149,6 +1343,8 @@ impl NoteVibe {
         let locked = self.op.as_ref().is_some_and(|op| op.tab_id == tab_id);
         let highlight = self.highlight_for(tab_id);
         if !locked
+            && !self.hub_open
+            && !self.appearance_open
             && (self.focus_editor
                 || (self.input.is_none() && ctx.memory(|m| m.focused().is_none())))
         {
@@ -1161,7 +1357,7 @@ impl NoteVibe {
         let mut focused = false;
         let mut cursor: Option<CCursorRange> = None;
         egui::CentralPanel::no_frame()
-            .frame(Frame::NONE.fill(WHITE))
+            .frame(Frame::NONE.fill(colors.background))
             .show(ui, |ui| {
                 let panel = ui.max_rect();
                 let margin = (panel.width() * 0.06).clamp(24.0, 96.0);
@@ -1170,7 +1366,7 @@ impl NoteVibe {
                 let tab = &mut self.tabs[self.active];
                 let is_markdown = tab.meta.mode == Mode::Markdown;
                 let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
-                    let job = markdown::layout_job(buffer.as_str(), is_markdown, wrap_width, highlight.as_ref());
+                    let job = markdown::layout_job(buffer.as_str(), is_markdown, wrap_width, highlight.as_ref(), colors);
                     ui.fonts_mut(|fonts| fonts.layout_job(job))
                 };
                 let scroll = egui::ScrollArea::vertical()
@@ -1256,6 +1452,11 @@ impl NoteVibe {
         {
             return Some(op.range.clone());
         }
+        if self.hub_open {
+            return self.selection.as_ref()
+                .filter(|s| s.tab_id == tab_id)
+                .map(|s| s.range.clone());
+        }
         self.input
             .as_ref()
             .filter(|input| input.selection.tab_id == tab_id)
@@ -1285,6 +1486,9 @@ impl NoteVibe {
     }
 
     fn draw_ai_overlay(&mut self, ctx: &egui::Context, view: &EditorView, tab_id: u64) {
+        if self.hub_open || self.appearance_open {
+            return;
+        }
         let running = self
             .op
             .as_ref()
@@ -1328,6 +1532,7 @@ impl NoteVibe {
         selection: Option<Selection>,
         running: Option<&'static str>,
     ) {
+        let colors = theme::palette(ctx);
         let pos = popover_pos(view, anchor, vec2(380.0, 36.0));
         let mut chosen: Option<MenuItem> = None;
         egui::Area::new(Id::unique("nv-ai-menu"))
@@ -1336,13 +1541,13 @@ impl NoteVibe {
             .fade_in(false)
             .constrain_to(view.viewport)
             .show(ctx, |ui| {
-                popover_frame().show(ui, |ui| {
+                popover_frame(ctx).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for item in MENU {
                             let color = match running {
                                 Some(label) if label == item.label() => ACCENT,
-                                Some(_) => FAINT,
-                                None => INK,
+                                Some(_) => colors.faint,
+                                None => colors.ink,
                             };
                             if menu_button(ui, item.label(), color, running.is_none()).clicked() {
                                 chosen = Some(item);
@@ -1381,6 +1586,7 @@ impl NoteVibe {
     }
 
     fn show_input(&mut self, ctx: &egui::Context, view: &EditorView, anchor: Rect) {
+        let colors = theme::palette(ctx);
         let Some(mut input) = self.input.take() else {
             return;
         };
@@ -1392,7 +1598,7 @@ impl NoteVibe {
             .fade_in(false)
             .constrain_to(view.viewport)
             .show(ctx, |ui| {
-                popover_frame()
+                popover_frame(ctx)
                     .inner_margin(Margin::symmetric(10, 4))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -1400,7 +1606,7 @@ impl NoteVibe {
                                 InputKind::Translate => ("Translate to", "Language", 150.0),
                                 InputKind::Ask => ("Ask", "What should Copilot do with the selection?", 300.0),
                             };
-                            text_label(ui, label, FontId::proportional(13.5), MUTED);
+                            text_label(ui, label, FontId::proportional(13.5), colors.muted);
                             ui.add_space(10.0);
                             let edit = egui::TextEdit::singleline(&mut input.text)
                                 .id(Id::unique("nv-ai-input-text"))
@@ -1439,6 +1645,7 @@ impl NoteVibe {
     }
 
     fn show_review(&mut self, ctx: &egui::Context, view: &EditorView, anchor: Rect) {
+        let colors = theme::palette(ctx);
         let Some(op) = &self.op else {
             return;
         };
@@ -1458,35 +1665,35 @@ impl NoteVibe {
             .fade_in(false)
             .constrain_to(view.viewport)
             .show(ctx, |ui| {
-                popover_frame()
+                popover_frame(ctx)
                     .inner_margin(Margin::symmetric(14, 10))
                     .show(ui, |ui| {
                         ui.set_width(width);
                         ui.vertical(|ui| {
-                            text_label(ui, &title, FontId::proportional(11.5), MUTED);
+                            text_label(ui, &title, FontId::proportional(11.5), colors.muted);
                             ui.add_space(6.0);
                             egui::ScrollArea::vertical()
                                 .id_salt("nv-ai-review-scroll")
                                 .max_height(260.0)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
-                                    let galley = ui.painter().layout(text.clone(), FontId::proportional(15.0), INK, width - 10.0);
+                                    let galley = ui.painter().layout(text.clone(), FontId::proportional(15.0), colors.ink, width - 10.0);
                                     let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-                                    ui.painter().galley(rect.min, galley, INK);
+                                    ui.painter().galley(rect.min, galley, colors.ink);
                                 });
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                if menu_button(ui, "Accept", if done { ACCENT } else { FAINT }, done).clicked() {
+                                if menu_button(ui, "Accept", if done { ACCENT } else { colors.faint }, done).clicked() {
                                     accept = true;
                                 }
-                                if menu_button(ui, "Copy", if done { INK } else { FAINT }, done).clicked() {
+                                if menu_button(ui, "Copy", if done { colors.ink } else { colors.faint }, done).clicked() {
                                     copy = true;
                                 }
-                                if menu_button(ui, if done { "Reject" } else { "Stop" }, INK, true).clicked() {
+                                if menu_button(ui, if done { "Reject" } else { "Stop" }, colors.ink, true).clicked() {
                                     reject = true;
                                 }
                                 ui.add_space(10.0);
-                                text_label(ui, "Ctrl+Enter \u{00b7} Esc", FontId::proportional(11.5), FAINT);
+                                text_label(ui, "Ctrl+Enter \u{00b7} Esc", FontId::proportional(11.5), colors.faint);
                             });
                         });
                     });
@@ -1502,13 +1709,18 @@ impl NoteVibe {
     }
 
     fn start_ai(&mut self, ctx: &egui::Context, selection: Selection, action: Action) {
+        if self.op.is_some() {
+            self.status = Some(StatusMsg::info("Accept or reject the current AI suggestion first"));
+            return;
+        }
+        self.hub_open = false;
         self.selection = None;
         self.input = None;
         let Some(tab) = self.tabs.iter().find(|t| t.meta.id == selection.tab_id) else {
             return;
         };
         let original = textio::char_slice(&tab.text, &selection.range).to_owned();
-        if original.trim().is_empty() {
+        if original.trim().is_empty() && !matches!(action, Action::Ask(_)) {
             return;
         }
         if self.ai.is_none() {
@@ -1689,6 +1901,7 @@ impl NoteVibe {
             translate_to: Some(self.translate_to.clone()),
             window_size: self.window_size,
             maximized: self.maximized,
+            appearance: self.appearance,
             tabs,
         };
         if let Err(e) = doc::save_session(&session) {
@@ -1710,6 +1923,8 @@ impl eframe::App for NoteVibe {
         self.title_bar(ui, frame);
         self.status_bar(ui);
         self.editor(ui);
+        self.show_hub(&ctx, frame);
+        self.show_appearance(&ctx);
         self.apply_edge(&ctx);
         self.sync_window_title(&ctx);
         if let Some(tab) = self.tabs.get(self.active)
@@ -1738,20 +1953,60 @@ impl eframe::App for NoteVibe {
         self.persist_now();
     }
 
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [1.0, 1.0, 1.0, 1.0]
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::from(theme::Palette::new(visuals.dark_mode).background).to_array()
     }
 }
 
 // ---------------------------------------------------------------------------------------------
 // Drawing helpers
 
-fn popover_frame() -> Frame {
+fn popover_frame(ctx: &egui::Context) -> Frame {
+    let colors = theme::palette(ctx);
     Frame::new()
-        .fill(WHITE)
-        .stroke(Stroke::new(1.0, INK))
-        .corner_radius(CornerRadius::same(3))
+        .fill(colors.background)
+        .stroke(Stroke::new(1.0, colors.hairline))
+        .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(4, 2))
+}
+
+fn hub_target(tab: &Tab, selection: Option<&Selection>) -> Selection {
+    selection.filter(|s| s.tab_id == tab.meta.id).cloned().unwrap_or_else(|| Selection {
+        tab_id: tab.meta.id,
+        range: 0..tab.text.chars().count(),
+    })
+}
+
+fn clicked_outside(ctx: &egui::Context, popup: Rect, trigger: Rect) -> bool {
+    ctx.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer.interact_pos().is_some_and(|p| !popup.contains(p) && !trigger.contains(p))
+    })
+}
+
+fn draw_theme_icon(painter: &egui::Painter, center: Pos2, dark: bool, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    if dark {
+        // Two arcs make a crescent without depending on an icon font or a bitmap.
+        let points: Vec<Pos2> = (0..=20)
+            .map(|i| {
+                let angle = (0.25 + 1.5 * i as f32 / 20.0) * std::f32::consts::PI;
+                center + vec2(angle.cos(), angle.sin()) * 8.0
+            })
+            .chain((0..=20).map(|i| {
+                let angle = (-0.5 - i as f32 / 20.0) * std::f32::consts::PI;
+                center + vec2(5.65, 0.0) + vec2(angle.cos(), angle.sin()) * 5.65
+            }))
+            .collect();
+        painter.add(egui::Shape::closed_line(points, stroke));
+    } else {
+        painter.circle_stroke(center, 4.0, stroke);
+        for i in 0..8 {
+            let angle = i as f32 * TAU / 8.0;
+            let direction = vec2(angle.cos(), angle.sin());
+            painter.line_segment([center + direction * 7.0, center + direction * 9.0], stroke);
+        }
+    }
 }
 
 /// Below the anchor when there is room, otherwise above it; always inside the editor.
@@ -1776,7 +2031,7 @@ fn menu_button(ui: &mut Ui, label: &str, color: Color32, enabled: bool) -> egui:
     let (rect, response) = ui.allocate_exact_size(size, sense);
     if enabled && response.hovered() {
         ui.painter()
-            .rect_filled(rect.shrink2(vec2(2.0, 3.0)), CornerRadius::same(3), HOVER);
+            .rect_filled(rect.shrink2(vec2(2.0, 3.0)), CornerRadius::same(3), theme::palette(ui.ctx()).hover);
     }
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
     if enabled {
@@ -1806,7 +2061,7 @@ fn draw_progress(ctx: &egui::Context, view: &EditorView, anchor: Rect) {
     let left = anchor.left();
     let width = anchor.width().max(160.0);
     let y = anchor.bottom() + 4.0;
-    painter.hline(left..=left + width, y, Stroke::new(2.0, HAIRLINE));
+    painter.hline(left..=left + width, y, Stroke::new(2.0, theme::palette(ctx).hairline));
     let phase = (ctx.input(|i| i.time) / 1.2).fract() as f32;
     let segment = width * 0.32;
     let start = left - segment + (width + segment) * phase;
@@ -1825,5 +2080,164 @@ fn spinner(painter: &egui::Painter, center: Pos2, time: f64) {
         let alpha = 1.0 - age as f32 / DOTS as f32;
         let point = center + vec2(angle.cos(), angle.sin()) * 5.0;
         painter.circle_filled(point, 1.3, ACCENT.gamma_multiply(alpha.max(0.15)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headless_app() -> (egui::Context, NoteVibe, eframe::Frame) {
+        let ctx = egui::Context::default();
+        let mut app = NoteVibe::new(
+            &eframe::CreationContext::_new_kittest(ctx.clone()),
+            LaunchOptions {
+                files: Vec::new(),
+                native_frame: false,
+                startup_log: false,
+                exit_after_first_frame: true,
+                main_ms: None,
+            },
+            Session { appearance: Appearance::Light, ..Session::default() },
+        );
+        app.first_frame_done = true;
+        (ctx, app, eframe::Frame::_new_kittest())
+    }
+
+    fn run_frame(ctx: &egui::Context, app: &mut NoteVibe, frame: &mut eframe::Frame, events: Vec<egui::Event>) -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 360.0))),
+                time: Some(ctx.cumulative_frame_nr() as f64 * 0.25),
+                events,
+                ..egui::RawInput::default()
+            },
+            |ui| eframe::App::ui(app, ui, frame),
+        );
+        output.textures_delta.clear();
+        output
+    }
+
+    fn click(ctx: &egui::Context, app: &mut NoteVibe, frame: &mut eframe::Frame, pos: Pos2) {
+        for pressed in [true, false] {
+            run_frame(ctx, app, frame, vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+    }
+
+    fn label_center(output: &egui::FullOutput, label: &str) -> Pos2 {
+        output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(text) if text.galley.job.text == label => {
+                Some(text.pos + text.galley.size() / 2.0)
+            }
+            _ => None,
+        }).unwrap_or_else(|| panic!("Missing UI label: {label}"))
+    }
+
+    #[test]
+    fn hub_uses_selection_or_whole_note_in_character_coordinates() {
+        let mut tab = Tab::new_untitled(7);
+        tab.text = "hello \u{1f30d}".into();
+        assert_eq!(hub_target(&tab, None).range, 0..7);
+        let selection = Selection { tab_id: 7, range: 6..7 };
+        assert_eq!(hub_target(&tab, Some(&selection)), selection);
+        let other_tab = Selection { tab_id: 8, range: 30..40 };
+        assert_eq!(hub_target(&tab, Some(&other_tab)).range, 0..7);
+        tab.text.clear();
+        assert_eq!(hub_target(&tab, None).range, 0..0);
+    }
+
+    #[test]
+    fn hub_keeps_prompt_focus_and_does_not_start_copilot() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.tabs[0].text = "Keep this note".into();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        app.toggle_hub();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        run_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Text("Summarize".into())]);
+        assert_eq!(app.hub_prompt, "Summarize");
+        assert_eq!(app.tabs[0].text, "Keep this note");
+        assert!(ctx.memory(|m| m.has_focus(Id::unique("nv-hub-prompt"))));
+        assert!(app.ai.is_none());
+        assert!(matches!(app.ai_state, AiState::Off));
+
+        run_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert!(!app.hub_open);
+        assert!(ctx.memory(|m| m.has_focus(editor_id(app.tabs[0].meta.id))));
+    }
+
+    #[test]
+    fn accepting_generated_text_in_empty_note_can_be_undone() {
+        let (ctx, mut app, _) = headless_app();
+        let tab_id = app.tabs[0].meta.id;
+        app.op = Some(AiOp {
+            id: 1,
+            tab_id,
+            action: Action::Ask("Write a greeting".into()),
+            range: 0..0,
+            original: String::new(),
+            text: "Hello!".into(),
+            done: true,
+        });
+        app.accept_ai(&ctx);
+        assert_eq!(app.tabs[0].text, "Hello!");
+        assert_eq!(app.tabs[0].ai_undo.as_ref().unwrap().before, "");
+        assert!(app.tabs[0].is_dirty());
+    }
+
+    #[test]
+    fn opening_appearance_does_not_load_ai_or_change_document() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.appearance = Appearance::Dark;
+        app.appearance.apply(&ctx);
+        app.appearance_open = true;
+        for _ in 0..2 {
+            run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        }
+        assert!(theme::palette(&ctx).background.r() < 40);
+        assert!(app.tabs[0].text.is_empty());
+        assert!(app.ai.is_none());
+        assert!(app.appearance_anchor.center().x > 280.0);
+    }
+
+    #[test]
+    fn badge_opens_file_commands_and_title_bar_changes_theme() {
+        let (ctx, mut app, mut frame) = headless_app();
+        for _ in 0..4 {
+            run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        }
+        let badge = app.hub_anchor.center();
+        click(&ctx, &mut app, &mut frame, badge);
+        assert!(app.hub_open);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        for label in ["Open...", "Save", "Save as..."] {
+            label_center(&output, label);
+        }
+        click(&ctx, &mut app, &mut frame, label_center(&output, "New"));
+        assert_eq!(app.tabs.len(), 2);
+        assert!(!app.hub_open);
+
+        let theme = app.appearance_anchor.center();
+        click(&ctx, &mut app, &mut frame, theme);
+        assert!(app.appearance_open);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Dark"));
+        assert_eq!(app.appearance, Appearance::Dark);
+        assert!(!app.appearance_open);
+        assert!(app.persist_due.is_some());
+        assert!(app.ai.is_none());
     }
 }

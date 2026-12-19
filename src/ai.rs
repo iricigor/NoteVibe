@@ -24,7 +24,7 @@ notepad. The user selected some text and gave an instruction. Apply the instruct
 inside <text></text> and reply with only the resulting text: no introduction, no explanation, no \
 quotes, no code fences and no <text> tags. Keep the original language unless the instruction asks \
 for a translation. Keep line breaks, lists and Markdown markers unless the instruction says \
-otherwise.";
+otherwise. If <text> is empty, create the content requested by the instruction.";
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 

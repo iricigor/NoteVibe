@@ -16,10 +16,16 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   (Esc). An accepted change is undone in one step with Ctrl+Z.
 - **A quiet ink companion.** An ink-drop icon appears in the status bar after half a second.
   Once you start editing, and at least one more second has passed, it wakes into a little
-  ink sprite. Click it to ask Copilot about selected text, with a brief acknowledgment
+  ink sprite. Click it to open AI and file commands, with a brief acknowledgment
   animation. Windows' animation-effects setting is respected; Copilot itself still loads
   only when you submit an AI action.
-- **Swiss design.** White page, black Segoe UI text, one red accent and tabs in the title bar.
+- **Quiet, modern chrome.** Floating tabs, Segoe UI text and one red accent. The sun/moon
+  button at the top right chooses System, Light or Dark appearance; the choice is remembered.
+- **One compact command hub.** Click the **ink companion** at the bottom right (or press Ctrl+K) for an
+  **Ask AI** field, selection actions, and **New / Open / Save / Save as**. Without a selection,
+  Ask uses the whole note, or creates new text in an empty note. Responses are reviewed before
+  replacing text. Opening the hub does not start Copilot; only submitting an AI action does.
+  Menus are built on demand using native shapes, without blur or image assets.
 
 ## Copilot
 
@@ -44,6 +50,7 @@ model.
 | Ctrl+Shift+T | Restore all previous tabs |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+Shift+M | Toggle Markdown styling |
+| Ctrl+K | Open / close AI and file commands |
 | Ctrl+Enter / Esc | Accept / reject an AI suggestion |
 
 Unsaved text is kept across restarts in `%APPDATA%\NoteVibe` (`session.json` plus `tabs\*.txt`),

@@ -85,7 +85,7 @@ impl InkSprite {
             ui.ctx().request_repaint_after(FRAME);
         }
         if response.hovered() || response.has_focus() {
-            painter.rect_filled(rect, 4.0, crate::theme::HOVER);
+            painter.rect_filled(rect, 4.0, crate::theme::palette(ui.ctx()).hover);
             if response.has_focus() {
                 painter.rect_stroke(
                     rect.shrink(0.5),
@@ -194,7 +194,12 @@ fn paint(painter: &Painter, rect: Rect, pose: Pose, motion: bool) {
             outline.push(point(x, y));
         }
     }
-    painter.add(Shape::convex_polygon(outline, BODY, Stroke::NONE));
+    let outline_stroke = if painter.ctx().theme() == egui::Theme::Dark {
+        stroke(1.0, LAVENDER)
+    } else {
+        Stroke::NONE
+    };
+    painter.add(Shape::convex_polygon(outline, BODY, outline_stroke));
     painter.add(Shape::convex_polygon(
         vec![point(16.0, 1.0), point(20.0, 6.0), point(17.5, 10.0),
              point(14.5, 10.0), point(12.0, 6.0)],
@@ -298,11 +303,12 @@ mod tests {
         let mut frame = |time, events| {
             let mut clicked = false;
             let input = egui::RawInput { time: Some(time), events, ..Default::default() };
-            let _ = ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
                 if let Some(response) = sprite.show(ui, rect) {
                     clicked = response.clicked();
                 }
             });
+            output.textures_delta.clear();
             clicked
         };
         let button = |pressed| egui::Event::PointerButton {
@@ -323,9 +329,10 @@ mod tests {
 
     #[test]
     fn reduced_motion_poses_are_still_and_all_poses_tessellate() {
-        fn shapes(pose: Pose, motion: bool) -> Vec<egui::epaint::ClippedShape> {
+        fn shapes(pose: Pose, motion: bool, dark: bool) -> Vec<egui::epaint::ClippedShape> {
             let ctx = egui::Context::default();
-            let output = ctx.run_ui(Default::default(), |ui| {
+            ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+            let mut output = ctx.run_ui(Default::default(), |ui| {
                 paint(
                     ui.painter(),
                     Rect::from_min_size(Pos2::ZERO, vec2(28.0, 26.0)),
@@ -335,12 +342,15 @@ mod tests {
             });
             let primitives = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
             assert!(!primitives.is_empty());
+            output.textures_delta.clear();
             output.shapes
         }
-        assert_eq!(shapes(Pose::Waiting(0.0), false), shapes(Pose::Waiting(4.9), false));
-        assert_eq!(shapes(Pose::Clicked(0.0), false), shapes(Pose::Clicked(0.5), false));
-        for pose in [Pose::Static, Pose::Waiting(0.2), Pose::Waiting(4.9), Pose::Clicked(0.5)] {
-            shapes(pose, true);
+        for dark in [false, true] {
+            assert_eq!(shapes(Pose::Waiting(0.0), false, dark), shapes(Pose::Waiting(4.9), false, dark));
+            assert_eq!(shapes(Pose::Clicked(0.0), false, dark), shapes(Pose::Clicked(0.5), false, dark));
+            for pose in [Pose::Static, Pose::Waiting(0.2), Pose::Waiting(4.9), Pose::Clicked(0.5)] {
+                shapes(pose, true, dark);
+            }
         }
     }
 }
