@@ -66,10 +66,28 @@ jobs:
           $size = (Get-ChildItem -Recurse -File $dist | Measure-Object -Property Length -Sum).Sum
           "notevibe.exe: {0:N2} MB, package: {1:N1} MB" -f ((Get-Item "$dist\notevibe.exe").Length / 1MB), ($size / 1MB)
 
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Installing Inno Setup failed' }
+          }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          & $compiler "/DAppVersion=$version" packaging\notevibe.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Building the installer failed' }
+
       - uses: actions/upload-artifact@v7
         with:
           name: NoteVibe-windows-x64
           path: dist/NoteVibe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: NoteVibe-windows-x64-installer
+          path: dist/NoteVibe-windows-x64-setup.exe
           if-no-files-found: error
 
   release:
@@ -85,6 +103,11 @@ jobs:
           name: NoteVibe-windows-x64
           path: dist/NoteVibe
 
+      - uses: actions/download-artifact@v5
+        with:
+          name: NoteVibe-windows-x64-installer
+          path: dist
+
       - name: Publish release
         shell: pwsh
         env:
@@ -94,4 +117,4 @@ jobs:
           RELEASE_SHA: ${{ github.sha }}
         run: |
           Compress-Archive -Path dist\NoteVibe -DestinationPath NoteVibe-windows-x64.zip
-          gh release create $env:RELEASE_TAG NoteVibe-windows-x64.zip --target $env:RELEASE_SHA --title "NoteVibe $env:RELEASE_TAG" --generate-notes
+          gh release create $env:RELEASE_TAG NoteVibe-windows-x64.zip dist\NoteVibe-windows-x64-setup.exe --target $env:RELEASE_SHA --title "NoteVibe $env:RELEASE_TAG" --generate-notes
