@@ -16,13 +16,14 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   (Esc). An accepted change is undone in one step with Ctrl+Z.
 - **A quiet ink companion.** An ink-drop icon appears in the status bar after half a second.
   Once you start editing, and at least one more second has passed, it wakes into a little
-  ink sprite. Click it to open AI and file commands, with a brief acknowledgment
+  larger ink sprite. Click it to open AI commands, with a brief acknowledgment
   animation. Windows' animation-effects setting is respected; Copilot itself still loads
   only when you submit an AI action.
 - **Quiet, modern chrome.** Floating tabs, Segoe UI text and one red accent. The sun/moon
-  button at the top right chooses System, Light or Dark appearance; the choice is remembered.
+  button at the top right switches directly between light and dark appearance; the choice is remembered.
+  The hamburger menu at the top left provides **New / Open / Save / Save as / Close tab**.
 - **One compact command hub.** Click the **ink companion** at the bottom right (or press Ctrl+K) for an
-  **Ask AI** field, selection actions, and **New / Open / Save / Save as**. Without a selection,
+  **Ask AI** field and selection actions. Without a selection,
   Ask uses the whole note, or creates new text in an empty note. Responses are reviewed before
   replacing text. Opening the hub does not start Copilot; only submitting an AI action does.
   Menus are built on demand using native shapes, without blur or image assets.
@@ -50,7 +51,7 @@ model.
 | Ctrl+Shift+T | Restore all previous tabs |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+Shift+M | Toggle Markdown styling |
-| Ctrl+K | Open / close AI and file commands |
+| Ctrl+K | Open / close AI commands |
 | Ctrl+Enter / Esc | Accept / reject an AI suggestion |
 
 Unsaved text is kept across restarts in `%APPDATA%\NoteVibe` (`session.json` plus `tabs\*.txt`),
@@ -59,12 +60,16 @@ so closing the window never loses work.
 ## Build
 
 CI builds NoteVibe on GitHub Actions (`.github/workflows/build.yml`): clippy, a release build,
-tests, and the `NoteVibe-windows-x64` artifact (`notevibe.exe` plus `copilot-runtime\`).
+tests, the `NoteVibe-windows-x64` artifact (`notevibe.exe` plus `copilot-runtime\`),
+and the `NoteVibe-windows-x64-installer` artifact.
 
 Every successful push to `main` (including merged pull requests) also publishes a
 [GitHub release](https://github.com/iricigor/NoteVibe/releases) tagged `build-N`, where `N` is
 the workflow run number, with generated release notes and a `NoteVibe-windows-x64.zip` download.
-Pull request builds and manual runs do not publish releases.
+Releases also include `NoteVibe-windows-x64-setup.exe`, a per-user Windows installer
+with a Start menu shortcut, an optional desktop shortcut, and an uninstaller.
+It includes the Copilot runtime and does not require administrator privileges.
+Pull request builds and manual runs produce both artifacts but do not publish releases.
 
 ```powershell
 gh run download --repo iricigor/NoteVibe --name NoteVibe-windows-x64 --dir dist\NoteVibe
@@ -72,6 +77,8 @@ gh run download --repo iricigor/NoteVibe --name NoteVibe-windows-x64 --dir dist\
 ```
 
 To build locally you need Rust 1.94+ and the MSVC build tools: `cargo build --locked --release`.
+The installer is built with Inno Setup 6 using `packaging\notevibe.iss`, after staging
+the executable and runtime in `dist\NoteVibe`.
 
 ## Diagnostics
 

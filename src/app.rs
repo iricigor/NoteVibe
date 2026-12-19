@@ -23,7 +23,7 @@ use crate::textio;
 use crate::theme::{self, ACCENT, Appearance, WHITE};
 
 const TITLE_H: f32 = 46.0;
-const STATUS_H: f32 = 28.0;
+const STATUS_H: f32 = 46.0;
 const WINDOW_BUTTON_W: f32 = 46.0;
 const RESIZE_EDGE: f32 = 5.0;
 const PERSIST_DELAY: Duration = Duration::from_millis(1200);
@@ -196,8 +196,9 @@ pub struct NoteVibe {
     maximized: bool,
     window_title: String,
     appearance: Appearance,
-    appearance_open: bool,
     appearance_anchor: Rect,
+    file_open: bool,
+    file_anchor: Rect,
     hub_open: bool,
     hub_focus: bool,
     hub_prompt: String,
@@ -252,8 +253,9 @@ impl NoteVibe {
             maximized: session.maximized,
             window_title: String::new(),
             appearance: session.appearance,
-            appearance_open: false,
             appearance_anchor: Rect::NOTHING,
+            file_open: false,
+            file_anchor: Rect::NOTHING,
             hub_open: false,
             hub_focus: false,
             hub_prompt: String::new(),
@@ -706,9 +708,9 @@ impl NoteVibe {
         let command = Modifiers::COMMAND;
         let command_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let pressed = |modifiers: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(modifiers, key));
-        if (self.hub_open || self.appearance_open) && pressed(Modifiers::NONE, Key::Escape) {
+        if (self.hub_open || self.file_open) && pressed(Modifiers::NONE, Key::Escape) {
             self.hub_open = false;
-            self.appearance_open = false;
+            self.file_open = false;
             self.focus_editor = true;
         }
         if pressed(command, Key::K) {
@@ -845,16 +847,50 @@ impl NoteVibe {
                     vec2(32.0, 32.0),
                 );
                 let response = ui.interact(theme_rect, Id::unique("nv-appearance"), Sense::click());
-                if response.hovered() || self.appearance_open {
+                if response.hovered() {
                     ui.painter().rect_filled(theme_rect, CornerRadius::same(8), colors.hover);
                 }
                 draw_theme_icon(ui.painter(), theme_rect.center(), ui.visuals().dark_mode, colors.ink);
                 self.appearance_anchor = theme_rect;
                 if response.clicked() {
-                    self.appearance_open = !self.appearance_open;
+                    self.appearance = if ui.visuals().dark_mode {
+                        Appearance::Light
+                    } else {
+                        Appearance::Dark
+                    };
+                    self.appearance.apply(ui.ctx());
+                    self.schedule_persist();
                     self.hub_open = false;
+                    self.file_open = false;
                 }
-                response.on_hover_text("Appearance: System / Light / Dark");
+                response.on_hover_text(if ui.visuals().dark_mode {
+                    "Switch to light mode"
+                } else {
+                    "Switch to dark mode"
+                });
+                let file_rect = Rect::from_min_size(
+                    pos2(bar.left() + 6.0, bar.top() + 7.0),
+                    vec2(32.0, 32.0),
+                );
+                let response = ui.interact(file_rect, Id::unique("nv-file-menu"), Sense::click());
+                if response.hovered() || self.file_open {
+                    ui.painter().rect_filled(file_rect, CornerRadius::same(8), colors.hover);
+                }
+                for offset in [-5.0, 0.0, 5.0] {
+                    ui.painter().hline(
+                        file_rect.center().x - 7.0..=file_rect.center().x + 7.0,
+                        file_rect.center().y + offset,
+                        Stroke::new(1.5, colors.ink),
+                    );
+                }
+                self.file_anchor = file_rect;
+                if response.clicked() {
+                    self.file_open = !self.file_open;
+                    self.hub_open = false;
+                    self.input = None;
+                    self.focus_editor = !self.file_open;
+                }
+                response.on_hover_text("File commands");
                 self.draw_tabs(ui, bar, theme_rect.left() - 12.0, &mut actions);
                 if !self.native_frame {
                     Self::draw_window_buttons(ui, bar, maximized, &mut actions);
@@ -873,9 +909,9 @@ impl NoteVibe {
     }
 
     fn draw_tabs(&self, ui: &mut Ui, bar: Rect, right: f32, actions: &mut Vec<TabAction>) {
-        ui.painter().text(pos2(bar.left() + 20.0, bar.center().y), Align2::CENTER_CENTER,
+        ui.painter().text(pos2(bar.left() + 54.0, bar.center().y), Align2::CENTER_CENTER,
             "N", FontId::new(19.0, theme::bold()), ACCENT);
-        let clip = Rect::from_min_max(pos2(bar.left() + 40.0, bar.top()), pos2(right, bar.bottom()));
+        let clip = Rect::from_min_max(pos2(bar.left() + 74.0, bar.top()), pos2(right, bar.bottom()));
         let mut clipped = ui.new_child(egui::UiBuilder::new().max_rect(clip));
         clipped.set_clip_rect(clip);
         egui::ScrollArea::horizontal()
@@ -1155,11 +1191,11 @@ impl NoteVibe {
                     ui.ctx().request_repaint();
                 }
 
-                let mark = Rect::from_center_size(pos2(bar.right() - 22.0, y), vec2(28.0, 26.0));
+                let mark = Rect::from_center_size(pos2(bar.right() - 30.0, y), vec2(44.0, 44.0));
                 self.hub_anchor = mark;
                 if let Some(response) = self.ink_sprite.show(ui, mark) {
                     toggle_hub = response.clicked();
-                    response.on_hover_text(format!("AI & file commands (Ctrl+K)\n{}", self.ai_tooltip()));
+                    response.on_hover_text(format!("AI commands (Ctrl+K)\n{}", self.ai_tooltip()));
                 }
                 let mut right = mark.left() - 12.0;
                 if tab.meta.mode == Mode::Markdown {
@@ -1196,49 +1232,54 @@ impl NoteVibe {
     fn toggle_hub(&mut self) {
         self.hub_open = !self.hub_open;
         self.hub_focus = self.hub_open;
-        self.appearance_open = false;
+        self.file_open = false;
         self.input = None;
         self.focus_editor = !self.hub_open;
     }
 
-    fn show_appearance(&mut self, ctx: &egui::Context) {
-        if !self.appearance_open {
+    fn show_file_menu(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if !self.file_open {
             return;
         }
-        let mut chosen = self.appearance;
-        let area = egui::Area::new(Id::unique("nv-appearance-menu"))
+        let mut chosen = None;
+        let area = egui::Area::new(Id::unique("nv-file-commands"))
             .order(Order::Foreground)
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(self.appearance_anchor.right_bottom() + vec2(0.0, 8.0))
+            .pivot(Align2::LEFT_TOP)
+            .fixed_pos(self.file_anchor.left_bottom() + vec2(0.0, 8.0))
             .fade_in(false)
             .show(ctx, |ui| {
                 popover_frame(ctx).inner_margin(10).show(ui, |ui| {
-                    ui.set_min_width(132.0);
+                    ui.set_min_width(200.0);
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.label("Appearance");
+                    ui.label("File");
                     ui.separator();
-                    for (value, label) in [
-                        (Appearance::System, "System"),
-                        (Appearance::Light, "Light"),
-                        (Appearance::Dark, "Dark"),
+                    for (label, shortcut, action) in [
+                        ("New", "Ctrl+N", TabAction::New),
+                        ("Open...", "Ctrl+O", TabAction::Open),
+                        ("Save", "Ctrl+S", TabAction::Save),
+                        ("Save as...", "Ctrl+Shift+S", TabAction::SaveAs),
+                        ("Close tab", "Ctrl+W", TabAction::Close(self.active)),
                     ] {
-                        if ui.selectable_value(&mut chosen, value, label).clicked() {
-                            self.appearance_open = false;
+                        let button = egui::Button::new(label)
+                            .shortcut_text(shortcut)
+                            .min_size(vec2(ui.available_width(), 28.0));
+                        if ui.add(button).clicked() {
+                            chosen = Some(action);
                         }
                     }
                 });
             });
-        if chosen != self.appearance {
-            self.appearance = chosen;
-            chosen.apply(ctx);
-            self.schedule_persist();
-        }
-        if clicked_outside(ctx, area.response.rect, self.appearance_anchor) {
-            self.appearance_open = false;
+        if let Some(action) = chosen {
+            self.file_open = false;
+            self.focus_editor = true;
+            self.apply(action, ctx, frame);
+        } else if clicked_outside(ctx, area.response.rect, self.file_anchor) {
+            self.file_open = false;
+            self.focus_editor = true;
         }
     }
 
-    fn show_hub(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+    fn show_hub(&mut self, ctx: &egui::Context) {
         if !self.hub_open {
             return;
         }
@@ -1257,7 +1298,6 @@ impl NoteVibe {
         let can_transform = can_ask && !textio::char_slice(&tab.text, &target.range).trim().is_empty();
         let mut submit = false;
         let mut chosen = None;
-        let mut command = None;
         let area = egui::Area::new(Id::unique("nv-command-hub"))
             .order(Order::Foreground)
             .pivot(Align2::RIGHT_BOTTOM)
@@ -1297,26 +1337,9 @@ impl NoteVibe {
                             }
                         }
                     });
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        for (label, shortcut, action) in [
-                            ("New", "Ctrl+N", TabAction::New),
-                            ("Open...", "Ctrl+O", TabAction::Open),
-                            ("Save", "Ctrl+S", TabAction::Save),
-                            ("Save as...", "Ctrl+Shift+S", TabAction::SaveAs),
-                        ] {
-                            if menu_button(ui, label, colors.ink, true).on_hover_text(shortcut).clicked() {
-                                command = Some(action);
-                            }
-                        }
-                    });
                 });
             });
-        if let Some(action) = command {
-            self.hub_open = false;
-            self.focus_editor = true;
-            self.apply(action, ctx, frame);
-        } else if let Some(item) = chosen {
+        if let Some(item) = chosen {
             self.hub_open = false;
             self.choose(ctx, item, target);
         } else if submit && can_ask && !self.hub_prompt.trim().is_empty() {
@@ -1344,7 +1367,7 @@ impl NoteVibe {
         let highlight = self.highlight_for(tab_id);
         if !locked
             && !self.hub_open
-            && !self.appearance_open
+            && !self.file_open
             && (self.focus_editor
                 || (self.input.is_none() && ctx.memory(|m| m.focused().is_none())))
         {
@@ -1486,7 +1509,7 @@ impl NoteVibe {
     }
 
     fn draw_ai_overlay(&mut self, ctx: &egui::Context, view: &EditorView, tab_id: u64) {
-        if self.hub_open || self.appearance_open {
+        if self.hub_open || self.file_open {
             return;
         }
         let running = self
@@ -1923,8 +1946,8 @@ impl eframe::App for NoteVibe {
         self.title_bar(ui, frame);
         self.status_bar(ui);
         self.editor(ui);
-        self.show_hub(&ctx, frame);
-        self.show_appearance(&ctx);
+        self.show_hub(&ctx);
+        self.show_file_menu(&ctx, frame);
         self.apply_edge(&ctx);
         self.sync_window_title(&ctx);
         if let Some(tab) = self.tabs.get(self.active)
@@ -2199,45 +2222,63 @@ mod tests {
     }
 
     #[test]
-    fn opening_appearance_does_not_load_ai_or_change_document() {
+    fn theme_click_toggles_resolved_system_appearance_without_loading_ai() {
         let (ctx, mut app, mut frame) = headless_app();
-        app.appearance = Appearance::Dark;
-        app.appearance.apply(&ctx);
-        app.appearance_open = true;
-        for _ in 0..2 {
-            run_frame(&ctx, &mut app, &mut frame, Vec::new());
-        }
+        app.appearance = Appearance::System;
+        ctx.set_theme(egui::Theme::Light);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let button = app.appearance_anchor.center();
+        click(&ctx, &mut app, &mut frame, button);
+        assert_eq!(app.appearance, Appearance::Dark);
+        assert!(app.persist_due.is_some());
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
         assert!(theme::palette(&ctx).background.r() < 40);
+        click(&ctx, &mut app, &mut frame, button);
+        assert_eq!(app.appearance, Appearance::Light);
+        app.appearance = Appearance::System;
+        ctx.set_theme(egui::Theme::Dark);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, button);
+        assert_eq!(app.appearance, Appearance::Light);
         assert!(app.tabs[0].text.is_empty());
         assert!(app.ai.is_none());
-        assert!(app.appearance_anchor.center().x > 280.0);
+        assert!(!app.file_open);
+        assert!(!app.hub_open);
     }
 
     #[test]
-    fn badge_opens_file_commands_and_title_bar_changes_theme() {
+    fn larger_badge_opens_ai_and_hamburger_opens_file_commands() {
         let (ctx, mut app, mut frame) = headless_app();
         for _ in 0..4 {
             run_frame(&ctx, &mut app, &mut frame, Vec::new());
         }
         let badge = app.hub_anchor.center();
+        assert_eq!(app.hub_anchor.size(), vec2(44.0, 44.0));
         click(&ctx, &mut app, &mut frame, badge);
         assert!(app.hub_open);
+        let menu = app.file_anchor.center();
+        click(&ctx, &mut app, &mut frame, menu);
+        assert!(app.file_open);
+        assert!(!app.hub_open);
         let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
-        for label in ["Open...", "Save", "Save as..."] {
+        for label in ["Open...", "Save", "Save as...", "Close tab"] {
             label_center(&output, label);
         }
         click(&ctx, &mut app, &mut frame, label_center(&output, "New"));
         assert_eq!(app.tabs.len(), 2);
-        assert!(!app.hub_open);
-
-        let theme = app.appearance_anchor.center();
-        click(&ctx, &mut app, &mut frame, theme);
-        assert!(app.appearance_open);
-        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
-        click(&ctx, &mut app, &mut frame, label_center(&output, "Dark"));
-        assert_eq!(app.appearance, Appearance::Dark);
-        assert!(!app.appearance_open);
-        assert!(app.persist_due.is_some());
+        assert!(!app.file_open);
+        click(&ctx, &mut app, &mut frame, menu);
+        run_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert!(!app.file_open);
+        click(&ctx, &mut app, &mut frame, menu);
+        click(&ctx, &mut app, &mut frame, pos2(400.0, 280.0));
+        assert!(!app.file_open);
         assert!(app.ai.is_none());
     }
 }
