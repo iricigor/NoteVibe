@@ -47,6 +47,59 @@ jobs:
       - name: Build
         run: cargo build --locked --release
 
+      - name: Verify executable icon
+        shell: pwsh
+        run: |
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class IconResources {
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+            public static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+            public static extern IntPtr FindResourceW(IntPtr module, IntPtr name, IntPtr type);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            public static extern IntPtr LoadResource(IntPtr module, IntPtr resource);
+            [DllImport("kernel32.dll")]
+            public static extern IntPtr LockResource(IntPtr resource);
+            [DllImport("kernel32.dll")]
+            public static extern uint SizeofResource(IntPtr module, IntPtr resource);
+            [DllImport("kernel32.dll")]
+            public static extern bool FreeLibrary(IntPtr module);
+          }
+          '@
+          $module = [IconResources]::LoadLibraryExW((Resolve-Path target\release\notevibe.exe).Path, [IntPtr]::Zero, 2)
+          if ($module -eq [IntPtr]::Zero) { throw 'Cannot read executable resources' }
+          try {
+            $group = [IconResources]::FindResourceW($module, [IntPtr]1, [IntPtr]14)
+            if ($group -eq [IntPtr]::Zero) { throw 'Executable is missing its app icon' }
+            $data = [IconResources]::LockResource([IconResources]::LoadResource($module, $group))
+            if ($data -eq [IntPtr]::Zero) { throw 'Cannot read app icon group' }
+            $bytes = [byte[]]::new([IconResources]::SizeofResource($module, $group))
+            [Runtime.InteropServices.Marshal]::Copy($data, $bytes, 0, $bytes.Length)
+            $sizes = @(16, 24, 32, 48, 64, 128, 256)
+            if ($bytes.Length -ne 6 + 14 * $sizes.Count -or
+                [BitConverter]::ToUInt16($bytes, 2) -ne 1 -or
+                [BitConverter]::ToUInt16($bytes, 4) -ne $sizes.Count) {
+              throw 'Invalid app icon group'
+            }
+            for ($i = 0; $i -lt $sizes.Count; $i++) {
+              $offset = 6 + 14 * $i
+              $dimension = $sizes[$i] % 256
+              if ($bytes[$offset] -ne $dimension -or $bytes[$offset + 1] -ne $dimension) {
+                throw "Missing app icon size $($sizes[$i])"
+              }
+              $id = [BitConverter]::ToUInt16($bytes, $offset + 12)
+              $image = [IconResources]::FindResourceW($module, [IntPtr]$id, [IntPtr]3)
+              if ($image -eq [IntPtr]::Zero -or
+                  [IconResources]::SizeofResource($module, $image) -ne [BitConverter]::ToUInt32($bytes, $offset + 8)) {
+                throw "Missing or invalid app icon image $id"
+              }
+            }
+          } finally {
+            [IconResources]::FreeLibrary($module) | Out-Null
+          }
+
       - name: Test
         run: cargo test --locked --release
 

@@ -7,6 +7,10 @@ description = "Ultra-fast, minimal AI notepad for Windows with GitHub Copilot ac
 repository = "https://github.com/iricigor/NoteVibe"
 publish = false
 
+[build-dependencies]
+embed-resource = "3"
+ico = "0.5"
+
 [dependencies]
 # In-process Copilot runtime: the runtime library is loaded into NoteVibe's own process
 # on the first AI action. `bundled-cli` is off so the exe stays small; CI ships the
