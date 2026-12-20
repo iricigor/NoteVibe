@@ -40,87 +40,6 @@ pub struct LaunchOptions {
     pub main_ms: Option<f64>,
 }
 
-impl NoteVibe {
-fn show_settings(&mut self, ctx: &egui::Context) {
-    if !self.settings_open {
-        return;
-    }
-    let previous = (self.workflow, self.design_style);
-    let mut open = true;
-    let mut close = false;
-    egui::Window::new("Settings")
-        .id(Id::unique("nv-settings"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(340.0)
-        .show(ctx, |ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
-            ui.label("Workflow");
-            egui::ComboBox::from_id_salt("nv-workflow")
-                .selected_text(self.workflow.label())
-                .show_ui(ui, |ui| {
-                    for workflow in [Workflow::WritingSheet, Workflow::RevisionBench] {
-                        ui.selectable_value(&mut self.workflow, workflow, workflow.label());
-                    }
-                });
-            ui.label(match self.workflow {
-                Workflow::WritingSheet => "A centered writing column with notes in a chooser.",
-                Workflow::RevisionBench => "Tabs and a side-by-side AI review pane, opened on demand.",
-            });
-            ui.separator();
-            ui.label("Style");
-            egui::ComboBox::from_id_salt("nv-design")
-                .selected_text(self.design_style.label())
-                .show_ui(ui, |ui| {
-                    for design in [DesignStyle::Swiss, DesignStyle::Paper, DesignStyle::Nordic] {
-                        ui.selectable_value(&mut self.design_style, design, design.label());
-                    }
-                });
-            ui.label(match self.design_style {
-                DesignStyle::Swiss => "Precise lines, system sans-serif text and a red accent.",
-                DesignStyle::Paper => "Warm paper surfaces, serif document text and an amber accent.",
-                DesignStyle::Nordic => "Soft surfaces, system sans-serif text and a sage accent.",
-            });
-            ui.separator();
-            ui.small("Changes are remembered. AI still starts only when you submit an action.");
-            close = ui.button("Done").clicked();
-        });
-    self.settings_open = open && !close;
-    if previous != (self.workflow, self.design_style) {
-        if previous.1 != self.design_style {
-            theme::install(ctx, self.appearance, self.design_style);
-        }
-        self.schedule_persist();
-    }
-    if !self.settings_open {
-        self.focus_editor = true;
-    }
-}
-
-fn show_companion(&mut self, ctx: &egui::Context) {
-    if !self.ink_sprite.visible(ctx) || self.edge.is_some() {
-        return;
-    }
-    let mut clicked = false;
-    egui::Area::new(Id::unique("nv-companion"))
-        .order(Order::Foreground)
-        .fixed_pos(self.hub_anchor.min)
-        .movable(false)
-        .fade_in(false)
-        .show(ctx, |ui| {
-            ui.set_min_size(self.hub_anchor.size());
-            if let Some(response) = self.ink_sprite.show(ui, self.hub_anchor) {
-                clicked = response.clicked();
-                response.on_hover_text(format!("AI commands (Ctrl+K)\n{}", self.ai_tooltip()));
-            }
-        });
-    if clicked {
-        self.toggle_hub();
-    }
-}
-}
-
 type Preloaded = (u64, Result<doc::Loaded, String>);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1337,8 +1256,11 @@ impl NoteVibe {
             .frame(Frame::NONE.fill(colors.title))
             .show(ui, |ui| {
                 let bar = ui.max_rect();
-                let painter = ui.painter().clone();
-                painter.hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, colors.hairline));
+                ui.painter().hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, colors.hairline));
+                let painter = ui.painter().with_clip_rect(Rect::from_min_max(
+                    bar.min,
+                    pos2(bar.right() - COMPANION_CLEARANCE, bar.bottom()),
+                ));
                 let small = FontId::proportional(12.0);
                 let y = bar.center().y;
                 let tab = &self.tabs[self.active];
@@ -1354,10 +1276,11 @@ impl NoteVibe {
                         label
                     }
                     Mode::Markdown => {
-                        let galley = painter.layout_no_wrap("Markdown".to_owned(), FontId::new(11.5, theme::semibold()), WHITE);
+                        let foreground = if ui.visuals().dark_mode { colors.background } else { WHITE };
+                        let galley = painter.layout_no_wrap("Markdown".to_owned(), FontId::new(11.5, theme::semibold()), foreground);
                         let pill = Rect::from_min_size(pos2(x, y - 9.0), vec2(galley.size().x + 16.0, 18.0));
                         painter.rect_filled(pill, CornerRadius::same(9), colors.accent);
-                        painter.galley(pill.center() - galley.size() / 2.0, galley, WHITE);
+                        painter.galley(pill.center() - galley.size() / 2.0, galley, foreground);
                         let hint = if tab.meta.md_auto {
                             "detected \u{00b7} click to revert to plain text"
                         } else {
@@ -1419,6 +1342,85 @@ impl NoteVibe {
 
     // -----------------------------------------------------------------------------------------
     // On-demand command surfaces
+
+    fn show_settings(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let previous = (self.workflow, self.design_style);
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new("Settings")
+            .id(Id::unique("nv-settings"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(340.0)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
+                ui.label("Workflow");
+                egui::ComboBox::from_id_salt("nv-workflow")
+                    .selected_text(self.workflow.label())
+                    .show_ui(ui, |ui| {
+                        for workflow in [Workflow::WritingSheet, Workflow::RevisionBench] {
+                            ui.selectable_value(&mut self.workflow, workflow, workflow.label());
+                        }
+                    });
+                ui.label(match self.workflow {
+                    Workflow::WritingSheet => "A centered writing column with notes in a chooser.",
+                    Workflow::RevisionBench => "Tabs and a side-by-side AI review pane, opened on demand.",
+                });
+                ui.separator();
+                ui.label("Style");
+                egui::ComboBox::from_id_salt("nv-design")
+                    .selected_text(self.design_style.label())
+                    .show_ui(ui, |ui| {
+                        for design in [DesignStyle::Swiss, DesignStyle::Paper, DesignStyle::Nordic] {
+                            ui.selectable_value(&mut self.design_style, design, design.label());
+                        }
+                    });
+                ui.label(match self.design_style {
+                    DesignStyle::Swiss => "Precise lines, system sans-serif text and a red accent.",
+                    DesignStyle::Paper => "Warm paper surfaces, serif document text and an amber accent.",
+                    DesignStyle::Nordic => "Soft surfaces, system sans-serif text and a sage accent.",
+                });
+                ui.separator();
+                ui.small("Changes are remembered. AI still starts only when you submit an action.");
+                close = ui.button("Done").clicked();
+            });
+        self.settings_open = open && !close;
+        if previous != (self.workflow, self.design_style) {
+            if previous.1 != self.design_style {
+                theme::install(ctx, self.appearance, self.design_style);
+            }
+            self.schedule_persist();
+        }
+        if !self.settings_open {
+            self.focus_editor = true;
+        }
+    }
+
+    fn show_companion(&mut self, ctx: &egui::Context) {
+        if !self.ink_sprite.visible(ctx) || self.edge.is_some() {
+            return;
+        }
+        let mut clicked = false;
+        egui::Area::new(Id::unique("nv-companion"))
+            .order(Order::Foreground)
+            .fixed_pos(self.hub_anchor.min)
+            .movable(false)
+            .fade_in(false)
+            .show(ctx, |ui| {
+                ui.set_min_size(self.hub_anchor.size());
+                if let Some(response) = self.ink_sprite.show(ui, self.hub_anchor) {
+                    clicked = response.clicked();
+                    response.on_hover_text(format!("AI commands (Ctrl+K)\n{}", self.ai_tooltip()));
+                }
+            });
+        if clicked {
+            self.toggle_hub();
+        }
+    }
 
     fn toggle_hub(&mut self) {
         self.hub_open = !self.hub_open;
@@ -1935,7 +1937,8 @@ impl NoteVibe {
                         }
                     });
                 ui.columns(3, |columns| {
-                    let button = egui::Button::new(egui::RichText::new("Accept").color(WHITE))
+                    let foreground = if ui.visuals().dark_mode { colors.background } else { WHITE };
+                    let button = egui::Button::new(egui::RichText::new("Accept").color(foreground))
                         .fill(colors.accent);
                     accept = columns[0].add_enabled_ui(op.done, |ui| {
                         ui.add_sized(vec2(ui.available_width(), 30.0), button).clicked()
