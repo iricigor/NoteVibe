@@ -80,6 +80,7 @@ pub struct Session {
     pub workflow: Workflow,
     pub design_style: DesignStyle,
     pub autosave: AutosaveSettings,
+    pub ai_internet_search: bool,
     pub tabs: Vec<TabMeta>,
 }
 
@@ -356,6 +357,7 @@ mod tests {
             workflow: Workflow::WritingSheet,
             design_style: DesignStyle::Nordic,
             autosave: AutosaveSettings { enabled: false, seconds: 17 },
+            ai_internet_search: true,
             tabs: vec![TabMeta {
                 id: 3,
                 title: "release notes".into(),
@@ -376,6 +378,7 @@ mod tests {
         assert_eq!(partial.workflow, Workflow::RevisionBench);
         assert_eq!(partial.design_style, DesignStyle::Paper);
         assert_eq!(partial.autosave, AutosaveSettings::default());
+        assert!(!partial.ai_internet_search);
     }
 
     #[test]
