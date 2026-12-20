@@ -981,9 +981,9 @@ impl NoteVibe {
             });
     }
 
-    fn sheet_header(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+    fn sheet_header(&mut self, ui: &mut Ui) -> Option<TabAction> {
         if self.workflow != Workflow::WritingSheet {
-            return;
+            return None;
         }
         let colors = theme::palette(ui.ctx());
         let mut chosen = None;
@@ -1051,10 +1051,7 @@ impl NoteVibe {
                     chosen = Some(TabAction::Close(self.active));
                 }
             });
-        if let Some(action) = chosen {
-            self.apply(action, ui.ctx(), frame);
-            self.focus_editor = true;
-        }
+        chosen
     }
 
     fn draw_tab_contents(&self, ui: &mut Ui, bar: Rect, actions: &mut Vec<TabAction>) {
@@ -2324,10 +2321,14 @@ impl eframe::App for NoteVibe {
         self.track_window(&ctx);
         self.edge = if self.native_frame { None } else { Self::resize_edge(&ctx) };
         self.title_bar(ui, frame);
-        self.sheet_header(ui, frame);
+        let sheet_action = self.sheet_header(ui);
         self.status_bar(ui);
         self.review_panel(ui);
         self.editor(ui);
+        if let Some(action) = sheet_action {
+            self.apply(action, &ctx, frame);
+            ctx.request_repaint();
+        }
         self.show_companion(&ctx);
         self.show_hub(&ctx);
         self.show_file_menu(&ctx, frame);
@@ -2671,6 +2672,17 @@ mod tests {
         app.settings_open = true;
         app.tabs[0].text = "Keep my draft".into();
         run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        run_frame(&ctx, &mut app, &mut frame, vec![
+            egui::Event::PointerMoved(pos2(240.0, 300.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -1000.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
         let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
         label_center(&output, "Default app");
         label_center(&output, "Choose defaults in Windows");
@@ -2693,6 +2705,7 @@ mod tests {
         assert_eq!(app.tabs[0].meta.id, first_id);
         assert_eq!(app.active, 0);
         assert!(app.persist_due.is_some());
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
         assert!(ctx.memory(|m| m.has_focus(editor_id(first_id))));
         let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
         click(&ctx, &mut app, &mut frame, label_center(&output, "\u{00d7}"));

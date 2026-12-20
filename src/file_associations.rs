@@ -8,7 +8,7 @@ use std::ptr;
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegSetValueExW,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
@@ -78,6 +78,8 @@ pub fn open_default_apps() -> Result<(), String> {
     for (key, name, value) in entries(&exe) {
         set_value(&key, &name, &value)?;
     }
+    // SAFETY: Association-change notifications do not use item pointers.
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, ptr::null(), ptr::null()) };
     let verb = wide("open");
     let uri = wide("ms-settings:defaultapps?registeredAppUser=NoteVibe");
     // SAFETY: The verb and URI are terminated; optional parameters are null.
