@@ -104,8 +104,8 @@ enum Span {
 pub const BODY_SIZE: f32 = 15.0;
 pub const BODY_LINE: f32 = 24.0;
 
-static BOLD: LazyLock<FontFamily> = LazyLock::new(theme::bold);
-static ITALIC: LazyLock<FontFamily> = LazyLock::new(theme::italic);
+static BOLD: LazyLock<FontFamily> = LazyLock::new(theme::document_bold);
+static ITALIC: LazyLock<FontFamily> = LazyLock::new(theme::document_italic);
 
 fn heading_metrics(level: u8) -> (f32, f32) {
     match level {
@@ -117,7 +117,7 @@ fn heading_metrics(level: u8) -> (f32, f32) {
 }
 
 fn text_format(span: Span, highlighted: bool, colors: theme::Palette) -> TextFormat {
-    let body = FontId::proportional(BODY_SIZE);
+    let body = FontId::new(BODY_SIZE, theme::document());
     let mono = FontId::monospace(BODY_SIZE - 1.0);
     let (font_id, color, line_height) = match span {
         Span::Body | Span::Link => (body, colors.ink, BODY_LINE),
@@ -129,7 +129,7 @@ fn text_format(span: Span, highlighted: bool, colors: theme::Palette) -> TextFor
         }
         Span::HeadingDim(level) => {
             let (size, line) = heading_metrics(level);
-            (FontId::proportional(size), colors.faint, line)
+            (FontId::new(size, theme::document()), colors.faint, line)
         }
         Span::Bold => (FontId::new(BODY_SIZE, BOLD.clone()), colors.ink, BODY_LINE),
         Span::Italic => (FontId::new(BODY_SIZE, ITALIC.clone()), colors.ink, BODY_LINE),
@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn highlight_splits_sections() {
-        let colors = theme::Palette::new(false);
+        let colors = theme::Palette::new(false, theme::DesignStyle::Swiss);
         let job = layout_job("hello world", false, 100.0, Some(&(6..11)), colors);
         assert_eq!(job.sections.len(), 2);
         assert_eq!(job.sections[1].format.background, colors.selection);
@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn dark_layout_styles_every_span_without_changing_text() {
         let text = "# Title\n**bold** and `code`\n> quote\n[link](url)";
-        let colors = theme::Palette::new(true);
+        let colors = theme::Palette::new(true, theme::DesignStyle::Swiss);
         let job = layout_job(text, true, 400.0, Some(&(2..7)), colors);
         assert_eq!(job.text, text);
         assert!(job.sections.iter().any(|s| s.format.background == colors.selection));

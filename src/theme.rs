@@ -1,5 +1,4 @@
-//! Swiss style: light and dark palettes, one red accent and Segoe UI loaded straight from the
-//! Windows font folder (memory-mapped, so nothing is copied at startup).
+//! Swiss, Paper and Nordic styles, with memory-mapped Windows fonts and no image assets.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,8 +9,34 @@ use eframe::egui::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const ACCENT: Color32 = Color32::from_rgb(0xE6, 0x33, 0x22);
 pub const WHITE: Color32 = Color32::WHITE;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DesignStyle {
+    Swiss,
+    #[default]
+    Paper,
+    Nordic,
+}
+
+impl DesignStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Swiss => "Swiss",
+            Self::Paper => "Paper",
+            Self::Nordic => "Nordic",
+        }
+    }
+
+    pub fn corners(self) -> CornerRadius {
+        CornerRadius::same(match self {
+            Self::Swiss => 2,
+            Self::Paper => 4,
+            Self::Nordic => 8,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -36,6 +61,8 @@ impl Appearance {
 pub struct Palette {
     pub background: Color32,
     pub title: Color32,
+    pub review: Color32,
+    pub accent: Color32,
     pub ink: Color32,
     pub soft: Color32,
     pub muted: Color32,
@@ -48,11 +75,13 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub fn new(dark: bool) -> Self {
-        if dark {
-            Self {
+    pub fn new(dark: bool, style: DesignStyle) -> Self {
+        match (style, dark) {
+            (DesignStyle::Swiss, true) => Self {
                 background: Color32::from_rgb(0x19, 0x1B, 0x1E),
                 title: Color32::from_rgb(0x22, 0x25, 0x2A),
+                review: Color32::from_rgb(0x22, 0x25, 0x2A),
+                accent: Color32::from_rgb(0xE6, 0x33, 0x22),
                 ink: Color32::from_rgb(0xEF, 0xF0, 0xF2),
                 soft: Color32::from_rgb(0xC0, 0xC3, 0xC9),
                 muted: Color32::from_rgb(0xA1, 0xA6, 0xB0),
@@ -62,27 +91,92 @@ impl Palette {
                 hover: Color32::from_rgb(0x30, 0x34, 0x3B),
                 selection: Color32::from_rgb(0x65, 0x32, 0x30),
                 code_bg: Color32::from_rgb(0x28, 0x2C, 0x32),
-            }
-        } else {
-            Self {
+            },
+            (DesignStyle::Swiss, false) => Self {
                 background: WHITE,
-                title: Color32::from_rgb(0xF7, 0xF7, 0xF8),
+                title: WHITE,
+                review: WHITE,
+                accent: Color32::from_rgb(0xE6, 0x33, 0x22),
                 ink: Color32::from_rgb(0x12, 0x12, 0x12),
                 soft: Color32::from_rgb(0x5E, 0x5E, 0x5E),
                 muted: Color32::from_rgb(0x70, 0x70, 0x70),
-                faint: Color32::from_rgb(0x8C, 0x8C, 0x8C),
+                faint: Color32::from_rgb(0x70, 0x70, 0x70),
                 quote: Color32::from_rgb(0x55, 0x55, 0x55),
                 hairline: Color32::from_rgb(0xE6, 0xE6, 0xE6),
                 hover: Color32::from_rgb(0xEA, 0xEB, 0xEE),
                 selection: Color32::from_rgb(0xFB, 0xD5, 0xD0),
                 code_bg: Color32::from_rgb(0xF4, 0xF4, 0xF4),
-            }
+            },
+            (DesignStyle::Paper, false) => Self {
+                background: Color32::from_rgb(0xFF, 0xFC, 0xF5),
+                title: Color32::from_rgb(0xF5, 0xF1, 0xE8),
+                review: Color32::from_rgb(0xF1, 0xEB, 0xDD),
+                accent: Color32::from_rgb(0xA6, 0x6C, 0x20),
+                ink: Color32::from_rgb(0x30, 0x2B, 0x24),
+                soft: Color32::from_rgb(0x65, 0x58, 0x46),
+                muted: Color32::from_rgb(0x73, 0x65, 0x51),
+                faint: Color32::from_rgb(0x79, 0x69, 0x54),
+                quote: Color32::from_rgb(0x65, 0x58, 0x46),
+                hairline: Color32::from_rgb(0xD9, 0xD0, 0xC0),
+                hover: Color32::from_rgb(0xEA, 0xE0, 0xCC),
+                selection: Color32::from_rgb(0xEF, 0xD9, 0xAD),
+                code_bg: Color32::from_rgb(0xF1, 0xEB, 0xDD),
+            },
+            (DesignStyle::Paper, true) => Self {
+                background: Color32::from_rgb(0x20, 0x1D, 0x19),
+                title: Color32::from_rgb(0x29, 0x25, 0x20),
+                review: Color32::from_rgb(0x2D, 0x27, 0x20),
+                accent: Color32::from_rgb(0xD8, 0xA2, 0x57),
+                ink: Color32::from_rgb(0xF5, 0xEF, 0xE3),
+                soft: Color32::from_rgb(0xD2, 0xC4, 0xAC),
+                muted: Color32::from_rgb(0xBC, 0xAD, 0x94),
+                faint: Color32::from_rgb(0xAF, 0xA0, 0x88),
+                quote: Color32::from_rgb(0xD2, 0xC4, 0xAC),
+                hairline: Color32::from_rgb(0x49, 0x40, 0x34),
+                hover: Color32::from_rgb(0x3C, 0x33, 0x27),
+                selection: Color32::from_rgb(0x5B, 0x43, 0x26),
+                code_bg: Color32::from_rgb(0x2D, 0x27, 0x20),
+            },
+            (DesignStyle::Nordic, false) => Self {
+                background: Color32::from_rgb(0xFA, 0xFB, 0xF7),
+                title: Color32::from_rgb(0xEE, 0xEF, 0xEA),
+                review: Color32::from_rgb(0xF0, 0xF4, 0xED),
+                accent: Color32::from_rgb(0x55, 0x74, 0x62),
+                ink: Color32::from_rgb(0x29, 0x33, 0x2E),
+                soft: Color32::from_rgb(0x4F, 0x61, 0x56),
+                muted: Color32::from_rgb(0x60, 0x70, 0x65),
+                faint: Color32::from_rgb(0x66, 0x73, 0x6B),
+                quote: Color32::from_rgb(0x4F, 0x61, 0x56),
+                hairline: Color32::from_rgb(0xCE, 0xD8, 0xCE),
+                hover: Color32::from_rgb(0xDE, 0xE7, 0xDA),
+                selection: Color32::from_rgb(0xCF, 0xDF, 0xCB),
+                code_bg: Color32::from_rgb(0xEE, 0xF2, 0xE9),
+            },
+            (DesignStyle::Nordic, true) => Self {
+                background: Color32::from_rgb(0x1C, 0x23, 0x20),
+                title: Color32::from_rgb(0x24, 0x2D, 0x28),
+                review: Color32::from_rgb(0x25, 0x30, 0x29),
+                accent: Color32::from_rgb(0x95, 0xB6, 0x9A),
+                ink: Color32::from_rgb(0xEB, 0xF1, 0xE7),
+                soft: Color32::from_rgb(0xC1, 0xD0, 0xBF),
+                muted: Color32::from_rgb(0xA9, 0xBD, 0xA9),
+                faint: Color32::from_rgb(0x9F, 0xB2, 0xA0),
+                quote: Color32::from_rgb(0xC1, 0xD0, 0xBF),
+                hairline: Color32::from_rgb(0x3C, 0x4D, 0x40),
+                hover: Color32::from_rgb(0x32, 0x43, 0x36),
+                selection: Color32::from_rgb(0x3C, 0x56, 0x40),
+                code_bg: Color32::from_rgb(0x25, 0x30, 0x29),
+            },
         }
     }
 }
 
+pub fn design_style(ctx: &egui::Context) -> DesignStyle {
+    ctx.data(|data| data.get_temp(egui::Id::new("nv-design-style")).unwrap_or_default())
+}
+
 pub fn palette(ctx: &egui::Context) -> Palette {
-    Palette::new(ctx.theme() == egui::Theme::Dark)
+    Palette::new(ctx.theme() == egui::Theme::Dark, design_style(ctx))
 }
 
 pub fn bold() -> FontFamily {
@@ -97,14 +191,36 @@ pub fn italic() -> FontFamily {
     FontFamily::Name("italic".into())
 }
 
-pub fn install(ctx: &egui::Context, appearance: Appearance) {
-    ctx.set_fonts(font_definitions());
-    ctx.style_mut_of(egui::Theme::Light, apply_style);
-    ctx.style_mut_of(egui::Theme::Dark, apply_style);
+pub fn document() -> FontFamily {
+    FontFamily::Name("document".into())
+}
+
+pub fn document_bold() -> FontFamily {
+    FontFamily::Name("document-bold".into())
+}
+
+pub fn document_italic() -> FontFamily {
+    FontFamily::Name("document-italic".into())
+}
+
+pub fn install(ctx: &egui::Context, appearance: Appearance, design: DesignStyle) {
+    install_style(ctx, appearance, design);
+    ctx.set_fonts(font_definitions(design));
+}
+
+pub fn install_startup(ctx: &egui::Context, appearance: Appearance, design: DesignStyle) {
+    install_style(ctx, appearance, design);
+    ctx.set_fonts(font_definitions(DesignStyle::Swiss));
+}
+
+fn install_style(ctx: &egui::Context, appearance: Appearance, design: DesignStyle) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("nv-design-style"), design));
+    ctx.style_mut_of(egui::Theme::Light, |style| apply_style(style, design));
+    ctx.style_mut_of(egui::Theme::Dark, |style| apply_style(style, design));
     appearance.apply(ctx);
 }
 
-fn apply_style(style: &mut egui::Style) {
+fn apply_style(style: &mut egui::Style, design: DesignStyle) {
     style.text_styles = [
         (TextStyle::Small, FontId::proportional(11.5)),
         (TextStyle::Body, FontId::proportional(13.0)),
@@ -119,7 +235,7 @@ fn apply_style(style: &mut egui::Style) {
     style.animation_time = 0.08;
 
     let visuals = &mut style.visuals;
-    let colors = Palette::new(visuals.dark_mode);
+    let colors = Palette::new(visuals.dark_mode, design);
     visuals.panel_fill = colors.background;
     visuals.window_fill = colors.background;
     visuals.extreme_bg_color = colors.background;
@@ -127,13 +243,13 @@ fn apply_style(style: &mut egui::Style) {
     visuals.window_stroke = Stroke::new(1.0, colors.hairline);
     visuals.window_shadow = Shadow::NONE;
     visuals.popup_shadow = Shadow::NONE;
-    visuals.window_corner_radius = CornerRadius::same(2);
-    visuals.menu_corner_radius = CornerRadius::same(2);
+    visuals.window_corner_radius = design.corners();
+    visuals.menu_corner_radius = design.corners();
     visuals.selection.bg_fill = colors.selection;
     visuals.selection.stroke = Stroke::new(1.0, colors.ink);
     visuals.text_cursor.stroke = Stroke::new(1.5, colors.ink);
     visuals.text_cursor.blink = false;
-    visuals.hyperlink_color = ACCENT;
+    visuals.hyperlink_color = colors.accent;
     let widgets = &mut visuals.widgets;
     for widget in [
         &mut widgets.noninteractive,
@@ -162,7 +278,7 @@ fn map_font(dir: &Path, candidates: &[&str]) -> Option<FontData> {
     })
 }
 
-pub fn font_definitions() -> FontDefinitions {
+pub fn font_definitions(design: DesignStyle) -> FontDefinitions {
     let dir = fonts_dir();
     let mut defs = FontDefinitions::empty();
     let faces: [(&str, &[&str]); 6] = [
@@ -176,6 +292,17 @@ pub fn font_definitions() -> FontDefinitions {
     for (key, files) in faces {
         if let Some(data) = map_font(&dir, files) {
             defs.font_data.insert(key.to_owned(), Arc::new(data));
+        }
+    }
+    if design == DesignStyle::Paper {
+        for (key, files) in [
+            ("serif", &["georgia.ttf", "times.ttf"][..]),
+            ("serif-bold", &["georgiab.ttf", "timesbd.ttf"][..]),
+            ("serif-italic", &["georgiai.ttf", "timesi.ttf"][..]),
+        ] {
+            if let Some(data) = map_font(&dir, files) {
+                defs.font_data.insert(key.to_owned(), Arc::new(data));
+            }
         }
     }
     let chain = |preferred: &[&str]| -> Vec<String> {
@@ -193,6 +320,9 @@ pub fn font_definitions() -> FontDefinitions {
         (semibold(), chain(&["semibold", "bold"])),
         (bold(), chain(&["bold"])),
         (italic(), chain(&["italic"])),
+        (document(), chain(&["serif"])),
+        (document_bold(), chain(&["serif-bold", "bold"])),
+        (document_italic(), chain(&["serif-italic", "italic"])),
     ];
     defs.families.extend(families);
     defs

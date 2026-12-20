@@ -62,6 +62,16 @@ impl InkSprite {
         }
     }
 
+    pub fn visible(&mut self, ctx: &egui::Context) -> bool {
+        let now = ctx.input(|i| i.time);
+        if self.pose(now) == Pose::Hidden {
+            let elapsed = now - self.started_at.unwrap_or(now);
+            ctx.request_repaint_after(Duration::from_secs_f64((REVEAL - elapsed).max(0.0)));
+            return false;
+        }
+        true
+    }
+
     pub fn show(&mut self, ui: &mut Ui, rect: Rect) -> Option<Response> {
         let now = ui.input(|i| i.time);
         let pose = self.pose(now);
@@ -74,7 +84,7 @@ impl InkSprite {
         let response = ui
             .interact(rect, Id::unique("nv-ai-mark"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Copilot"));
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "AI commands"));
         if response.clicked() {
             self.click(now);
         }
@@ -95,7 +105,7 @@ impl InkSprite {
                 );
             }
         }
-        paint(&painter, rect.shrink(1.0), pose, motion);
+        paint(&painter, rect.shrink(4.0), pose, motion);
         match pose {
             Pose::Static if self.edited => {
                 ui.ctx().request_repaint_after(Duration::from_secs_f64((WAKE - elapsed).max(0.0)));

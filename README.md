@@ -14,14 +14,23 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
 - **Copilot on any selection.** Select text to get **Rewrite · Formal · Shorter · Translate ·
   Ask…**. The answer streams into a review card: **Accept** (Ctrl+Enter), **Copy** or **Reject**
   (Esc). An accepted change is undone in one step with Ctrl+Z.
-- **A quiet ink companion.** An ink-drop icon appears in the status bar after half a second.
+- **Two workflows, three styles.** Open **File menu → Settings** to choose **Writing Sheet**
+  (a centered writing column with a notes chooser) or **Revision Bench** (tabs and an
+  on-demand, resizable AI review pane beside the original text). Choose **Swiss**
+  (precise lines and red accents), **Paper** (ivory, serif document text and amber),
+  or **Nordic** (soft surfaces and sage). Revision Bench + Paper is the default.
+  Workflow and style are remembered independently of light/dark appearance.
+  Changing them does not load Copilot or change your notes.
+- **A quiet ink companion.** A larger ink-drop icon overlaps the editor/status-bar seam
+  after half a second, with text clearance and a separate click target.
   Once you start editing, and at least one more second has passed, it wakes into a little
   larger ink sprite. Click it to open AI commands, with a brief acknowledgment
   animation. Windows' animation-effects setting is respected; Copilot itself still loads
   only when you submit an AI action.
-- **Quiet, modern chrome.** Floating tabs, Segoe UI text and one red accent. The sun/moon
+- **Quiet, modern chrome.** System-font controls and native, code-drawn surfaces. Paper's
+  document serif fonts are loaded after the first frame. The sun/moon
   button at the top right switches directly between light and dark appearance; the choice is remembered.
-  The hamburger menu at the top left provides **New / Open / Save / Save as / Close tab**.
+  The hamburger menu at the top left provides **New / Open / Save / Save as / Close tab / Settings**.
 - **One compact command hub.** Click the **ink companion** at the bottom right (or press Ctrl+K) for an
   **Ask AI** field and selection actions. Without a selection,
   Ask uses the whole note, or creates new text in an empty note. Responses are reviewed before

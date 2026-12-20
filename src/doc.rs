@@ -9,7 +9,24 @@ use serde::{Deserialize, Serialize};
 use crate::markdown::Detector;
 use crate::startup;
 use crate::textio::{self, Encoding};
-use crate::theme::Appearance;
+use crate::theme::{Appearance, DesignStyle};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Workflow {
+    WritingSheet,
+    #[default]
+    RevisionBench,
+}
+
+impl Workflow {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WritingSheet => "Writing Sheet",
+            Self::RevisionBench => "Revision Bench",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -47,6 +64,8 @@ pub struct Session {
     pub window_size: Option<[f32; 2]>,
     pub maximized: bool,
     pub appearance: Appearance,
+    pub workflow: Workflow,
+    pub design_style: DesignStyle,
     pub tabs: Vec<TabMeta>,
 }
 
@@ -320,6 +339,8 @@ mod tests {
             window_size: Some([900.0, 600.0]),
             maximized: false,
             appearance: Appearance::Dark,
+            workflow: Workflow::WritingSheet,
+            design_style: DesignStyle::Nordic,
             tabs: vec![TabMeta {
                 id: 3,
                 title: "release notes".into(),
@@ -337,6 +358,8 @@ mod tests {
         assert_eq!(partial.tabs[0].id, 1);
         assert_eq!(partial.tabs[0].mode, Mode::Plain);
         assert_eq!(partial.appearance, Appearance::System);
+        assert_eq!(partial.workflow, Workflow::RevisionBench);
+        assert_eq!(partial.design_style, DesignStyle::Paper);
     }
 
     #[test]
