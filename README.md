@@ -77,6 +77,17 @@ Changed files are autosaved every **5 seconds** by default. In **File menu → S
 turn autosave on or off and set its interval in seconds (minimum 1). Untitled notes keep
 recovery backups without prompting for a filename, even when autosave is off.
 Settings also includes an **About NoteVibe** version link to this repository.
+Choose **File menu → Check for updates** (also available in Settings) to check the
+latest stable GitHub release and compare it with your installed version. **GitHub releases**
+opens the release history in your browser. When a newer version is available, click
+**Update to …** to download and verify the Windows x64 installer's SHA-256 checksum,
+then open the installer. Follow its prompts, close NoteVibe when asked, and relaunch
+after installation. Notes and settings are kept; the installer updates the current
+application directory, including for portable copies, and includes the Copilot runtime.
+Checks and downloads run in the background only when requested, never at startup.
+Network, release-format, download, and checksum errors are shown with a retry option;
+unverified installers are never launched. Updates require internet access to GitHub
+and its release-download hosts.
 Under **Default app**, click **Choose defaults in Windows** to register NoteVibe for
 `.txt` and `.md` and open Windows Settings. Choose NoteVibe for each extension there;
 the app does not override Windows' protected default-app choices. The installer also
