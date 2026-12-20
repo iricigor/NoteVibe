@@ -2643,6 +2643,17 @@ mod tests {
         app.tabs[0].text = "Keep my draft".into();
         assert!(!app.ai_internet_search);
         run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        run_frame(&ctx, &mut app, &mut frame, vec![
+            egui::Event::PointerMoved(pos2(240.0, 300.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -1000.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
         let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
         click(&ctx, &mut app, &mut frame, label_center(&output, "Allow AI internet search"));
         assert!(app.ai_internet_search);
