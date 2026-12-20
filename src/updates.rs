@@ -1,6 +1,7 @@
 //! Explicit, background release checks and verified installer downloads.
 
 use std::fs::{self, File};
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -97,6 +98,14 @@ fn check() -> Result<Option<Update>, String> {
     available_update(&json, env!("NOTEVIBE_BUILD_VERSION"))
 }
 
+fn hex_digest(digest: &[u8]) -> String {
+    let mut output = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(&mut output, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    output
+}
+
 fn copy_installer(reader: impl Read, writer: &mut impl Write, update: &Update) -> Result<(), String> {
     let mut reader = reader.take(update.size + 1);
     let mut hash = Sha256::new();
@@ -116,7 +125,7 @@ fn copy_installer(reader: impl Read, writer: &mut impl Write, update: &Update) -
             .map_err(|error| format!("Could not save update: {error}"))?;
         hash.update(&buffer[..count]);
     }
-    if size != update.size || !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&update.digest) {
+    if size != update.size || !hex_digest(&hash.finalize()).eq_ignore_ascii_case(&update.digest) {
         return Err("Installer verification failed. Nothing was installed; check again to retry.".into());
     }
     Ok(())
@@ -199,7 +208,7 @@ mod tests {
             "tag_name": "build-31", "draft": false, "prerelease": false,
             "assets": [{
                 "name": name, "browser_download_url": format!("{DOWNLOAD_PREFIX}build-31/{name}"),
-                "digest": format!("sha256:{:x}", Sha256::digest(b"installer")), "size": 9
+                "digest": format!("sha256:{}", hex_digest(&Sha256::digest(b"installer"))), "size": 9
             }]
         })
     }
