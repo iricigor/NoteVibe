@@ -2610,11 +2610,20 @@ mod tests {
         app.settings_open = true;
         run_frame(&ctx, &mut app, &mut frame, Vec::new());
         let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
-        label_center(&output, &format!("About NoteVibe {}", env!("NOTEVIBE_BUILD_VERSION")));
         label_center(&output, "Interval (seconds)");
         click(&ctx, &mut app, &mut frame, label_center(&output, "Autosave"));
         assert!(!app.autosave.enabled);
         assert!(app.persist_due.is_some());
+        run_frame(&ctx, &mut app, &mut frame, vec![
+            egui::Event::PointerMoved(pos2(240.0, 300.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -1000.0),
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        label_center(&output, &format!("About NoteVibe {}", env!("NOTEVIBE_BUILD_VERSION")));
         let settings = AutosaveSettings { enabled: false, seconds: 23 };
         let session: Session = serde_json::from_value(serde_json::json!({ "autosave": settings })).unwrap();
         let restored = NoteVibe::new(
