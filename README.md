@@ -69,6 +69,8 @@ the workflow run number, with generated release notes and a `NoteVibe-windows-x6
 Releases also include `NoteVibe-windows-x64-setup.exe`, a per-user Windows installer
 with a Start menu shortcut, an optional desktop shortcut, and an uninstaller.
 It includes the Copilot runtime and does not require administrator privileges.
+The executable embeds NoteVibe's red "N" icon at multiple sizes, so Windows displays it
+in Explorer, installed shortcuts, and the uninstaller without a separate icon file.
 Pull request builds and manual runs produce both artifacts but do not publish releases.
 
 ```powershell
