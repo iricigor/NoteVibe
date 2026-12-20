@@ -2,6 +2,10 @@
 mod icon;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=NOTEVIBE_BUILD_VERSION");
+    let version = std::env::var("NOTEVIBE_BUILD_VERSION")
+        .unwrap_or_else(|_| std::env::var("CARGO_PKG_VERSION").expect("Cargo sets the package version"));
+    println!("cargo:rustc-env=NOTEVIBE_BUILD_VERSION={version}");
     println!("cargo:rerun-if-changed=src/icon.rs");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

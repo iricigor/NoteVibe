@@ -65,6 +65,10 @@ model.
 
 Unsaved text is kept across restarts in `%APPDATA%\NoteVibe` (`session.json` plus `tabs\*.txt`),
 so closing the window never loses work.
+Changed files are autosaved every **5 seconds** by default. In **File menu → Settings**,
+turn autosave on or off and set its interval in seconds (minimum 1). Untitled notes keep
+recovery backups without prompting for a filename, even when autosave is off.
+Settings also includes an **About NoteVibe** version link to this repository.
 
 ## Build
 
@@ -75,12 +79,15 @@ and the `NoteVibe-windows-x64-installer` artifact.
 Every successful push to `main` (including merged pull requests) also publishes a
 [GitHub release](https://github.com/iricigor/NoteVibe/releases) tagged `build-N`, where `N` is
 the workflow run number, with generated release notes and a `NoteVibe-windows-x64.zip` download.
-Releases also include `NoteVibe-windows-x64-setup.exe`, a per-user Windows installer
+Releases also include `NoteVibe-0.1.N-windows-x64-setup.exe`, a per-user Windows installer
 with a Start menu shortcut, an optional desktop shortcut, and an uninstaller.
 It includes the Copilot runtime and does not require administrator privileges.
 The executable embeds NoteVibe's red "N" icon at multiple sizes, so Windows displays it
 in Explorer, installed shortcuts, and the uninstaller without a separate icon file.
 Pull request builds and manual runs produce both artifacts but do not publish releases.
+CI uses the package's major/minor version plus the workflow run number (`0.1.N`) for
+both the Settings build version and the installer. Local builds use the package version
+unless `NOTEVIBE_BUILD_VERSION` is set; pass the same version as `/DAppVersion` to Inno Setup.
 
 ```powershell
 gh run download --repo iricigor/NoteVibe --name NoteVibe-windows-x64 --dir dist\NoteVibe

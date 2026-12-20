@@ -29,6 +29,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Set build version
+        shell: pwsh
+        run: |
+          $packageVersion = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $parts = $packageVersion.Split('.')
+          "NOTEVIBE_BUILD_VERSION=$($parts[0]).$($parts[1]).${{ github.run_number }}" >> $env:GITHUB_ENV
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -127,8 +134,7 @@ jobs:
             choco install innosetup --yes --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Installing Inno Setup failed' }
           }
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
-          & $compiler "/DAppVersion=$version" packaging\notevibe.iss
+          & $compiler "/DAppVersion=$env:NOTEVIBE_BUILD_VERSION" packaging\notevibe.iss
           if ($LASTEXITCODE -ne 0) { throw 'Building the installer failed' }
 
       - uses: actions/upload-artifact@v7
@@ -140,7 +146,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: NoteVibe-windows-x64-installer
-          path: dist/NoteVibe-windows-x64-setup.exe
+          path: dist/NoteVibe-${{ env.NOTEVIBE_BUILD_VERSION }}-windows-x64-setup.exe
           if-no-files-found: error
 
   release:
@@ -170,4 +176,6 @@ jobs:
           RELEASE_SHA: ${{ github.sha }}
         run: |
           Compress-Archive -Path dist\NoteVibe -DestinationPath NoteVibe-windows-x64.zip
-          gh release create $env:RELEASE_TAG NoteVibe-windows-x64.zip dist\NoteVibe-windows-x64-setup.exe --target $env:RELEASE_SHA --title "NoteVibe $env:RELEASE_TAG" --generate-notes
+          $installer = @(Get-ChildItem dist\NoteVibe-*-windows-x64-setup.exe)
+          if ($installer.Count -ne 1) { throw 'Expected exactly one versioned installer' }
+          gh release create $env:RELEASE_TAG NoteVibe-windows-x64.zip $installer[0].FullName --target $env:RELEASE_SHA --title "NoteVibe $env:RELEASE_TAG" --generate-notes
