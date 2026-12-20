@@ -15,7 +15,7 @@ use eframe::egui::{
 };
 
 use crate::ai::{self, Action};
-use crate::doc::{self, AiUndo, Mode, Session, Tab, TabMeta, Workflow};
+use crate::doc::{self, AiUndo, AutosaveSettings, Mode, Session, Tab, TabMeta, Workflow};
 use crate::ink_sprite::InkSprite;
 use crate::markdown;
 use crate::startup::{self, Milestones};
@@ -202,6 +202,8 @@ pub struct NoteVibe {
     appearance: Appearance,
     workflow: Workflow,
     design_style: DesignStyle,
+    autosave: AutosaveSettings,
+    autosave_due: Instant,
     settings_open: bool,
     appearance_anchor: Rect,
     file_open: bool,
@@ -262,6 +264,11 @@ impl NoteVibe {
             appearance: session.appearance,
             workflow: session.workflow,
             design_style: session.design_style,
+            autosave: AutosaveSettings {
+                seconds: session.autosave.seconds.max(1),
+                ..session.autosave
+            },
+            autosave_due: Instant::now() + Duration::from_secs(u64::from(session.autosave.seconds.max(1))),
             settings_open: false,
             appearance_anchor: Rect::NOTHING,
             file_open: false,
@@ -602,6 +609,10 @@ impl NoteVibe {
         let Some(path) = path else {
             return false;
         };
+        self.save_to_path(index, path)
+    }
+
+    fn save_to_path(&mut self, index: usize, path: PathBuf) -> bool {
         let tab = &mut self.tabs[index];
         let bytes = textio::encode(&tab.text, tab.meta.encoding, tab.meta.crlf);
         match doc::write_file(&path, &bytes) {
@@ -625,7 +636,9 @@ impl NoteVibe {
                 true
             }
             Err(e) => {
-                self.status = Some(StatusMsg::error(format!("Could not save: {e}")));
+                let message = format!("Could not save {}: {e}", path.display());
+                startup::log(&message);
+                self.status = Some(StatusMsg::error(message));
                 false
             }
         }
@@ -1346,7 +1359,7 @@ impl NoteVibe {
         if !self.settings_open {
             return;
         }
-        let previous = (self.workflow, self.design_style);
+        let previous = (self.workflow, self.design_style, self.autosave);
         let mut open = true;
         let mut close = false;
         egui::Window::new("Settings")
@@ -1354,6 +1367,7 @@ impl NoteVibe {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .vscroll(true)
             .default_width(340.0)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
@@ -1384,13 +1398,30 @@ impl NoteVibe {
                     DesignStyle::Nordic => "Soft surfaces, system sans-serif text and a sage accent.",
                 });
                 ui.separator();
+                ui.checkbox(&mut self.autosave.enabled, "Autosave");
+                ui.add_enabled_ui(self.autosave.enabled, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Interval (seconds)");
+                        ui.add(egui::DragValue::new(&mut self.autosave.seconds).range(1..=u32::MAX));
+                    });
+                });
+                ui.small("Saves changed files automatically. Untitled notes keep recovery backups.");
+                ui.separator();
+                ui.hyperlink_to(
+                    format!("About NoteVibe {}", env!("NOTEVIBE_BUILD_VERSION")),
+                    env!("CARGO_PKG_REPOSITORY"),
+                );
+                ui.separator();
                 ui.small("Changes are remembered. AI still starts only when you submit an action.");
                 close = ui.button("Done").clicked();
             });
         self.settings_open = open && !close;
-        if previous != (self.workflow, self.design_style) {
+        if previous != (self.workflow, self.design_style, self.autosave) {
             if previous.1 != self.design_style {
                 theme::install(ctx, self.appearance, self.design_style);
+            }
+            if previous.2 != self.autosave {
+                self.autosave_due = Instant::now() + Duration::from_secs(u64::from(self.autosave.seconds));
             }
             self.schedule_persist();
         }
@@ -2180,6 +2211,29 @@ impl NoteVibe {
     // -----------------------------------------------------------------------------------------
     // Persistence
 
+    fn autosave_if_due(&mut self, ctx: &egui::Context, now: Instant) {
+        if !self.autosave.enabled {
+            return;
+        }
+        if now >= self.autosave_due {
+            self.autosave_due = now + Duration::from_secs(u64::from(self.autosave.seconds));
+            let mut error = None;
+            for index in 0..self.tabs.len() {
+                let tab = &self.tabs[index];
+                if tab.loaded && tab.is_dirty()
+                    && let Some(path) = tab.meta.path.clone()
+                    && !self.save_to_path(index, path)
+                {
+                    error = self.status.take();
+                }
+            }
+            if let Some(error) = error {
+                self.status = Some(error);
+            }
+        }
+        ctx.request_repaint_after(self.autosave_due.saturating_duration_since(now));
+    }
+
     fn schedule_persist(&mut self) {
         if self.persist_due.is_none() {
             self.persist_due = Some(Instant::now() + PERSIST_DELAY);
@@ -2224,6 +2278,7 @@ impl NoteVibe {
             appearance: self.appearance,
             workflow: self.workflow,
             design_style: self.design_style,
+            autosave: self.autosave,
             tabs,
         };
         if let Err(e) = doc::save_session(&session) {
@@ -2265,6 +2320,7 @@ impl eframe::App for NoteVibe {
             self.persist_now();
         }
         self.persist_if_due(&ctx);
+        self.autosave_if_due(&ctx, Instant::now());
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
@@ -2443,7 +2499,7 @@ mod tests {
     fn run_frame(ctx: &egui::Context, app: &mut NoteVibe, frame: &mut eframe::Frame, events: Vec<egui::Event>) -> egui::FullOutput {
         let mut output = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 360.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, if app.settings_open { 640.0 } else { 360.0 }))),
                 time: Some(ctx.cumulative_frame_nr() as f64 * 0.25),
                 events,
                 ..egui::RawInput::default()
@@ -2546,6 +2602,109 @@ mod tests {
         }]);
         assert!(!app.settings_open);
         assert!(ctx.memory(|m| m.has_focus(editor_id(app.tabs[0].meta.id))));
+    }
+
+    #[test]
+    fn autosave_settings_and_about_link_are_shown_and_remembered() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.settings_open = true;
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        label_center(&output, "Interval (seconds)");
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Autosave"));
+        assert!(!app.autosave.enabled);
+        assert!(app.persist_due.is_some());
+        run_frame(&ctx, &mut app, &mut frame, vec![
+            egui::Event::PointerMoved(pos2(240.0, 300.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -1000.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        label_center(&output, &format!("About NoteVibe {}", env!("NOTEVIBE_BUILD_VERSION")));
+        let settings = AutosaveSettings { enabled: false, seconds: 23 };
+        let session: Session = serde_json::from_value(serde_json::json!({ "autosave": settings })).unwrap();
+        let restored = NoteVibe::new(
+            &eframe::CreationContext::_new_kittest(ctx),
+            LaunchOptions {
+                files: Vec::new(),
+                native_frame: false,
+                startup_log: false,
+                exit_after_first_frame: true,
+                main_ms: None,
+            },
+            session,
+        );
+        assert_eq!(restored.autosave, settings);
+    }
+
+    #[test]
+    fn autosave_obeys_deadline_toggle_and_interval_and_preserves_encoding() {
+        let before = Instant::now();
+        let (ctx, mut app, _) = headless_app();
+        let after = Instant::now();
+        assert!(app.autosave_due >= before + Duration::from_secs(5));
+        assert!(app.autosave_due <= after + Duration::from_secs(5));
+        let path = std::env::temp_dir().join(format!(
+            "notevibe-autosave-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        std::fs::write(&path, b"Original").unwrap();
+        app.tabs[0] = Tab::from_file(1, path.clone(), doc::Loaded {
+            text: "Original".into(),
+            encoding: textio::Encoding::Utf16Le,
+            crlf: true,
+        });
+        app.tabs[0].text = "Changed\nnote".into();
+        app.tabs[0].rev += 1;
+        let mut untitled = Tab::new_untitled(2);
+        untitled.text = "Untitled draft".into();
+        app.tabs.push(untitled);
+        let mut unloaded = Tab::from_previous(TabMeta { id: 3, path: Some(path.clone()), has_backup: true, ..TabMeta::default() });
+        unloaded.text = "Must not overwrite the file".into();
+        app.tabs.push(unloaded);
+        let due = app.autosave_due;
+        app.autosave_if_due(&ctx, due - Duration::from_millis(1));
+        assert_eq!(std::fs::read(&path).unwrap(), b"Original");
+        app.autosave.enabled = false;
+        app.autosave_if_due(&ctx, due);
+        assert_eq!(std::fs::read(&path).unwrap(), b"Original");
+        app.autosave.enabled = true;
+        app.autosave.seconds = 11;
+        app.autosave_if_due(&ctx, due);
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(saved, textio::encode("Changed\nnote", textio::Encoding::Utf16Le, true));
+        assert!(!app.tabs[0].is_dirty());
+        assert!(app.tabs[1].is_dirty());
+        assert!(app.tabs[1].meta.path.is_none());
+        assert!(!app.tabs[2].loaded);
+        assert_eq!(app.autosave_due, due + Duration::from_secs(11));
+        app.tabs[0].text = "Next edit".into();
+        app.tabs[0].rev += 1;
+        app.autosave_if_due(&ctx, due + Duration::from_secs(10));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        app.autosave_if_due(&ctx, due + Duration::from_secs(11));
+        assert!(!app.tabs[0].is_dirty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn failed_autosave_keeps_note_dirty_and_reports_error() {
+        let (ctx, mut app, _) = headless_app();
+        app.tabs[0].meta.path = Some(std::env::temp_dir());
+        app.tabs[0].text = "Keep this draft".into();
+        app.tabs[0].rev += 1;
+        app.autosave_if_due(&ctx, app.autosave_due);
+        assert!(app.tabs[0].is_dirty());
+        assert_eq!(app.tabs[0].text, "Keep this draft");
+        let status = app.status.as_ref().unwrap();
+        assert!(status.error);
+        assert!(status.text.starts_with("Could not save "));
     }
 
     #[test]

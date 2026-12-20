@@ -54,6 +54,19 @@ pub struct TabMeta {
     pub crlf: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutosaveSettings {
+    pub enabled: bool,
+    pub seconds: u32,
+}
+
+impl Default for AutosaveSettings {
+    fn default() -> Self {
+        Self { enabled: true, seconds: 5 }
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
@@ -66,6 +79,7 @@ pub struct Session {
     pub appearance: Appearance,
     pub workflow: Workflow,
     pub design_style: DesignStyle,
+    pub autosave: AutosaveSettings,
     pub tabs: Vec<TabMeta>,
 }
 
@@ -341,6 +355,7 @@ mod tests {
             appearance: Appearance::Dark,
             workflow: Workflow::WritingSheet,
             design_style: DesignStyle::Nordic,
+            autosave: AutosaveSettings { enabled: false, seconds: 17 },
             tabs: vec![TabMeta {
                 id: 3,
                 title: "release notes".into(),
@@ -360,6 +375,7 @@ mod tests {
         assert_eq!(partial.appearance, Appearance::System);
         assert_eq!(partial.workflow, Workflow::RevisionBench);
         assert_eq!(partial.design_style, DesignStyle::Paper);
+        assert_eq!(partial.autosave, AutosaveSettings::default());
     }
 
     #[test]
