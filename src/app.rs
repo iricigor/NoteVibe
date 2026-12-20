@@ -1422,6 +1422,7 @@ impl NoteVibe {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .vscroll(true)
             .default_width(360.0)
             .show(ctx, |ui| {
                 ui.label(format!("Installed version: {}", env!("NOTEVIBE_BUILD_VERSION")));
@@ -2649,6 +2650,32 @@ mod tests {
         }).unwrap_or_else(|| panic!("Missing UI label: {label}"))
     }
 
+    fn scroll_to_label(ctx: &egui::Context, app: &mut NoteVibe, frame: &mut eframe::Frame, label: &str) -> Pos2 {
+        for _ in 0..12 {
+            let output = run_frame(ctx, app, frame, Vec::new());
+            if let Some(center) = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    let center = text.pos + text.galley.size() / 2.0;
+                    shape.clip_rect.contains(center).then_some(center)
+                }
+                _ => None,
+            }) {
+                return center;
+            }
+            run_frame(ctx, app, frame, vec![
+                egui::Event::PointerMoved(pos2(240.0, 300.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -80.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        panic!("Could not scroll to UI label: {label}");
+    }
+
     #[test]
     fn hub_uses_selection_or_whole_note_in_character_coordinates() {
         let mut tab = Tab::new_untitled(7);
@@ -2754,6 +2781,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         app.update_worker = Some(receiver);
         sender.send(updates::Event::Checked(Err("GitHub is unavailable".into()))).unwrap();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
         let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
         label_center(&output, "GitHub is unavailable");
         label_center(&output, "Check for updates");
@@ -2777,25 +2805,15 @@ mod tests {
         assert!(!app.ai_internet_search);
         run_frame(&ctx, &mut app, &mut frame, Vec::new());
         run_frame(&ctx, &mut app, &mut frame, Vec::new());
-        run_frame(&ctx, &mut app, &mut frame, vec![
-            egui::Event::PointerMoved(pos2(240.0, 300.0)),
-            egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: vec2(0.0, -1000.0),
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Wheel,
-                modifiers: Modifiers::NONE,
-            },
-        ]);
-        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
-        click(&ctx, &mut app, &mut frame, label_center(&output, "Allow AI internet search"));
+        let checkbox = scroll_to_label(&ctx, &mut app, &mut frame, "Allow AI internet search");
+        click(&ctx, &mut app, &mut frame, checkbox);
         assert!(app.ai_internet_search);
         assert!(app.persist_due.is_some());
         assert_eq!(app.tabs[0].text, "Keep my draft");
         assert!(app.ai.is_none());
         assert!(matches!(app.ai_state, AiState::Off));
-        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
-        click(&ctx, &mut app, &mut frame, label_center(&output, "Allow AI internet search"));
+        let checkbox = scroll_to_label(&ctx, &mut app, &mut frame, "Allow AI internet search");
+        click(&ctx, &mut app, &mut frame, checkbox);
         assert!(!app.ai_internet_search);
     }
 
