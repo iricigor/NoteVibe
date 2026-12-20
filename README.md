@@ -21,6 +21,8 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   or **Nordic** (soft surfaces and sage). Revision Bench + Paper is the default.
   Workflow and style are remembered independently of light/dark appearance.
   Changing them does not load Copilot or change your notes.
+- **Close a writing sheet directly.** Writing Sheet has a close-note **X** beside the
+  title, highlighted on hover. It uses the same save/discard/cancel prompt as Ctrl+W.
 - **A quiet ink companion.** A larger ink-drop icon overlaps the editor/status-bar seam
   after half a second, with text clearance and a separate click target.
   Once you start editing, and at least one more second has passed, it wakes into a little
@@ -69,6 +71,10 @@ Changed files are autosaved every **5 seconds** by default. In **File menu → S
 turn autosave on or off and set its interval in seconds (minimum 1). Untitled notes keep
 recovery backups without prompting for a filename, even when autosave is off.
 Settings also includes an **About NoteVibe** version link to this repository.
+Under **Default app**, click **Choose defaults in Windows** to register NoteVibe for
+`.txt` and `.md` and open Windows Settings. Choose NoteVibe for each extension there;
+the app does not override Windows' protected default-app choices. The installer also
+registers these file types, and the Settings action works with portable copies.
 
 ## Build
 
