@@ -1029,17 +1029,27 @@ impl NoteVibe {
                     &self.tabs[self.active].title(),
                     FontId::new(16.0, theme::document()),
                     colors.ink,
-                    (bar.width() - 244.0).max(40.0),
+                    (bar.width() - 280.0).max(40.0),
                 );
                 let x = bar.center().x.clamp(
                     bar.left() + 220.0 + galley.size().x / 2.0,
-                    bar.right() - 16.0 - galley.size().x / 2.0,
+                    bar.right() - 52.0 - galley.size().x / 2.0,
                 );
                 ui.painter().galley(
                     pos2(x - galley.size().x / 2.0, bar.center().y - galley.size().y / 2.0),
                     galley,
                     colors.ink,
                 );
+                let close_rect = Rect::from_center_size(
+                    pos2(bar.right() - 30.0, bar.center().y),
+                    vec2(28.0, 28.0),
+                );
+                if ui.put(close_rect, egui::Button::new("\u{00d7}"))
+                    .on_hover_text("Close note (Ctrl+W)")
+                    .clicked()
+                {
+                    chosen = Some(TabAction::Close(self.active));
+                }
             });
         if let Some(action) = chosen {
             self.apply(action, ui.ctx(), frame);
@@ -1407,6 +1417,18 @@ impl NoteVibe {
                 });
                 ui.small("Saves changed files automatically. Untitled notes keep recovery backups.");
                 ui.separator();
+                ui.label("Default app");
+                ui.small("Use NoteVibe for .txt and .md files. Confirm each extension in Windows Settings.");
+                if ui.button("Choose defaults in Windows").clicked() {
+                    match crate::file_associations::open_default_apps() {
+                        Ok(()) => self.status = Some(StatusMsg::info("Choose NoteVibe for .txt and .md in Windows Settings.")),
+                        Err(error) => {
+                            startup::log(&error);
+                            self.status = Some(StatusMsg::error(error));
+                        }
+                    }
+                }
+                ui.separator();
                 ui.hyperlink_to(
                     format!("About NoteVibe {}", env!("NOTEVIBE_BUILD_VERSION")),
                     env!("CARGO_PKG_REPOSITORY"),
@@ -1481,7 +1503,8 @@ impl NoteVibe {
                         ("Open...", "Ctrl+O", TabAction::Open),
                         ("Save", "Ctrl+S", TabAction::Save),
                         ("Save as...", "Ctrl+Shift+S", TabAction::SaveAs),
-                        ("Close tab", "Ctrl+W", TabAction::Close(self.active)),
+                        (if self.workflow == Workflow::WritingSheet { "Close note" } else { "Close tab" },
+                            "Ctrl+W", TabAction::Close(self.active)),
                     ] {
                         let button = egui::Button::new(label)
                             .shortcut_text(shortcut)
@@ -2640,6 +2663,47 @@ mod tests {
             session,
         );
         assert_eq!(restored.autosave, settings);
+    }
+
+    #[test]
+    fn settings_shows_windows_default_app_action_without_changing_notes() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.settings_open = true;
+        app.tabs[0].text = "Keep my draft".into();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        label_center(&output, "Default app");
+        label_center(&output, "Choose defaults in Windows");
+        assert_eq!(app.tabs[0].text, "Keep my draft");
+        assert!(app.ai.is_none());
+    }
+
+    #[test]
+    fn sheet_close_button_closes_active_note_and_keeps_an_editable_sheet() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.workflow = Workflow::WritingSheet;
+        let first_id = app.tabs[0].meta.id;
+        app.new_tab();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let close = label_center(&output, "\u{00d7}");
+        assert!(close.x > 430.0 && close.y > TITLE_H);
+        click(&ctx, &mut app, &mut frame, close);
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].meta.id, first_id);
+        assert_eq!(app.active, 0);
+        assert!(app.persist_due.is_some());
+        assert!(ctx.memory(|m| m.has_focus(editor_id(first_id))));
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "\u{00d7}"));
+        assert_eq!(app.tabs.len(), 1);
+        assert_ne!(app.tabs[0].meta.id, first_id);
+        assert!(app.tabs[0].text.is_empty());
+        assert!(app.ai.is_none());
+        let menu = app.file_anchor.center();
+        click(&ctx, &mut app, &mut frame, menu);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        label_center(&output, "Close note");
     }
 
     #[test]

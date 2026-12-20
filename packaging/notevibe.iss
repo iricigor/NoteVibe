@@ -21,6 +21,7 @@ SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\notevibe.exe
 CloseApplications=yes
+ChangesAssociations=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
@@ -31,6 +32,18 @@ Source: "..\dist\NoteVibe\*"; DestDir: "{app}"; Flags: ignoreversion recursesubd
 [Icons]
 Name: "{group}\NoteVibe"; Filename: "{app}\notevibe.exe"
 Name: "{autodesktop}\NoteVibe"; Filename: "{app}\notevibe.exe"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\NoteVibe.Document"; ValueType: string; ValueData: "NoteVibe document"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\NoteVibe.Document\DefaultIcon"; ValueType: string; ValueData: """{app}\notevibe.exe"",0"
+Root: HKCU; Subkey: "Software\Classes\NoteVibe.Document\shell\open\command"; ValueType: string; ValueData: """{app}\notevibe.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\.txt\OpenWithProgids"; ValueType: string; ValueName: "NoteVibe.Document"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "NoteVibe.Document"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\NoteVibe\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "NoteVibe"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\NoteVibe\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Plain text and Markdown notes"
+Root: HKCU; Subkey: "Software\NoteVibe\Capabilities\FileAssociations"; ValueType: string; ValueName: ".txt"; ValueData: "NoteVibe.Document"
+Root: HKCU; Subkey: "Software\NoteVibe\Capabilities\FileAssociations"; ValueType: string; ValueName: ".md"; ValueData: "NoteVibe.Document"
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "NoteVibe"; ValueData: "Software\NoteVibe\Capabilities"; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\notevibe.exe"; Description: "Launch NoteVibe"; Flags: nowait postinstall skipifsilent
