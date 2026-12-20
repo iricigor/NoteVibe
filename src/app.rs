@@ -1,4 +1,4 @@
-//! The NoteVibe window: tab strip in the title bar, a single-column editor with in-place
+//! The NoteVibe window: a compact note switcher, a single-column editor with in-place
 //! Markdown styling, the AI popover on selections, and the status bar.
 
 use std::f32::consts::TAU;
@@ -29,8 +29,6 @@ const COMPANION_CLEARANCE: f32 = 104.0;
 const WINDOW_BUTTON_W: f32 = 46.0;
 const RESIZE_EDGE: f32 = 5.0;
 const PERSIST_DELAY: Duration = Duration::from_millis(1200);
-const TAB_PAD: f32 = 16.0;
-const TAB_CLOSE_W: f32 = 18.0;
 
 pub struct LaunchOptions {
     pub files: Vec<PathBuf>,
@@ -108,7 +106,6 @@ enum TabAction {
     ActivateHidden(usize),
     Close(usize),
     New,
-    RestoreHidden,
     Minimize,
     ToggleMaximize,
     CloseWindow,
@@ -190,7 +187,7 @@ fn cursor_range(range: &Range<usize>) -> CCursorRange {
 pub struct NoteVibe {
     tabs: Vec<Tab>,
     active: usize,
-    /// Previous-session tabs that are not in the strip yet ("↺ N more").
+    /// Previous-session notes that have not been opened yet.
     hidden: Vec<TabMeta>,
     next_id: u64,
     last_used: Option<u64>,
@@ -208,6 +205,11 @@ pub struct NoteVibe {
     appearance_anchor: Rect,
     file_open: bool,
     file_anchor: Rect,
+    notes_open: bool,
+    notes_anchor: Rect,
+    more_open: bool,
+    more_anchor: Rect,
+    new_anchor: Rect,
     hub_open: bool,
     hub_focus: bool,
     hub_prompt: String,
@@ -273,6 +275,11 @@ impl NoteVibe {
             appearance_anchor: Rect::NOTHING,
             file_open: false,
             file_anchor: Rect::NOTHING,
+            notes_open: false,
+            notes_anchor: Rect::NOTHING,
+            more_open: false,
+            more_anchor: Rect::NOTHING,
+            new_anchor: Rect::NOTHING,
             hub_open: false,
             hub_focus: false,
             hub_prompt: String::new(),
@@ -308,7 +315,7 @@ impl NoteVibe {
             app.tabs.push(Tab::new_untitled(id));
             app.active = 0;
         }
-        // Startup strip: the empty tab, the last-used tab's name, and "↺ N more".
+        // Keep the last-used note available for deferred preloading.
         if let Some(meta) = last_tab
             && !app
                 .tabs
@@ -496,6 +503,9 @@ impl NoteVibe {
 
     fn after_tab_change(&mut self) {
         self.hub_open = false;
+        self.notes_open = false;
+        self.more_open = false;
+        self.file_open = false;
         self.focus_editor = true;
         self.selection = None;
         self.input = None;
@@ -719,7 +729,6 @@ impl NoteVibe {
             }
             TabAction::Close(index) => self.close_tab(index, frame),
             TabAction::New => self.new_tab(),
-            TabAction::RestoreHidden => self.restore_hidden(false),
             TabAction::Minimize => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
             TabAction::ToggleMaximize => {
                 let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -732,6 +741,8 @@ impl NoteVibe {
             TabAction::Settings => {
                 self.settings_open = true;
                 self.file_open = false;
+                self.notes_open = false;
+                self.more_open = false;
                 self.hub_open = false;
                 self.input = None;
                 self.focus_editor = false;
@@ -746,9 +757,13 @@ impl NoteVibe {
         let command = Modifiers::COMMAND;
         let command_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let pressed = |modifiers: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(modifiers, key));
-        if (self.hub_open || self.file_open || self.settings_open) && pressed(Modifiers::NONE, Key::Escape) {
+        if (self.hub_open || self.file_open || self.notes_open || self.more_open || self.settings_open)
+            && pressed(Modifiers::NONE, Key::Escape)
+        {
             self.hub_open = false;
             self.file_open = false;
+            self.notes_open = false;
+            self.more_open = false;
             self.settings_open = false;
             self.focus_editor = true;
         }
@@ -864,7 +879,7 @@ impl NoteVibe {
     }
 
     // -----------------------------------------------------------------------------------------
-    // Title bar with tabs
+    // Compact title bar
 
     fn title_bar(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         let colors = theme::palette(ui.ctx());
@@ -881,10 +896,11 @@ impl NoteVibe {
                 ui.painter()
                     .hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, colors.hairline));
                 let buttons_w = if self.native_frame { 0.0 } else { WINDOW_BUTTON_W * 3.0 };
-                let theme_rect = Rect::from_min_size(
-                    pos2(bar.right() - buttons_w - 44.0, bar.top() + 7.0),
+                let more_rect = Rect::from_min_size(
+                    pos2(bar.right() - buttons_w - 42.0, bar.top() + 7.0),
                     vec2(32.0, 32.0),
                 );
+                let theme_rect = more_rect.translate(vec2(-38.0, 0.0));
                 let response = ui.interact(theme_rect, Id::unique("nv-appearance"), Sense::click());
                 if response.hovered() {
                     ui.painter().rect_filled(theme_rect, CornerRadius::same(8), colors.hover);
@@ -901,6 +917,8 @@ impl NoteVibe {
                     self.schedule_persist();
                     self.hub_open = false;
                     self.file_open = false;
+                    self.notes_open = false;
+                    self.more_open = false;
                 }
                 response.on_hover_text(if ui.visuals().dark_mode {
                     "Switch to light mode"
@@ -927,29 +945,112 @@ impl NoteVibe {
                     self.file_open = !self.file_open;
                     self.hub_open = false;
                     self.settings_open = false;
+                    self.notes_open = false;
+                    self.more_open = false;
                     self.input = None;
                     self.focus_editor = !self.file_open;
                 }
                 response.on_hover_text("File commands");
-                if self.workflow == Workflow::RevisionBench {
-                    self.draw_tabs(ui, bar, theme_rect.left() - 12.0, &mut actions);
-                } else {
-                    ui.painter().text(
-                        pos2(bar.left() + 54.0, bar.center().y),
-                        Align2::CENTER_CENTER,
-                        "N",
-                        FontId::new(19.0, theme::bold()),
-                        colors.accent,
-                    );
-                    ui.painter().text(
-                        pos2(bar.left() + 78.0, bar.center().y),
-                        Align2::LEFT_CENTER,
-                        "NoteVibe",
-                        FontId::proportional(14.0),
-                        colors.ink,
+                ui.painter().text(
+                    pos2(bar.left() + 54.0, bar.center().y),
+                    Align2::CENTER_CENTER,
+                    "N",
+                    FontId::new(19.0, theme::bold()),
+                    colors.accent,
+                );
+                ui.painter().text(
+                    pos2(bar.left() + 72.0, bar.center().y),
+                    Align2::LEFT_CENTER,
+                    "NoteVibe",
+                    FontId::new(14.0, theme::semibold()),
+                    colors.ink,
+                );
+                let new_width = if bar.width() < 560.0 { 30.0 } else { 72.0 };
+                let new_rect = Rect::from_min_size(
+                    pos2(theme_rect.left() - new_width - 8.0, bar.top() + 7.0),
+                    vec2(new_width, 32.0),
+                );
+                self.new_anchor = new_rect;
+                let new_label = if new_width > 30.0 { "+ New" } else { "+" };
+                if ui.put(new_rect, egui::Button::new(egui::RichText::new(new_label).color(colors.accent))
+                    .fill(colors.title)
+                    .stroke(Stroke::new(1.0, colors.accent.gamma_multiply(0.55))))
+                    .on_hover_text("New note (Ctrl+N)")
+                    .clicked()
+                {
+                    self.notes_open = false;
+                    self.more_open = false;
+                    self.file_open = false;
+                    actions.push(TabAction::New);
+                }
+                let divider_x = bar.left() + 144.0;
+                ui.painter().vline(divider_x, bar.top() + 12.0..=bar.bottom() - 12.0,
+                    Stroke::new(1.0, colors.hairline));
+                let notes_rect = Rect::from_min_max(
+                    pos2(divider_x + 10.0, bar.top() + 7.0),
+                    pos2((new_rect.left() - 10.0).min(divider_x + 270.0), bar.bottom() - 7.0),
+                );
+                self.notes_anchor = notes_rect;
+                let title = self.tabs[self.active].title();
+                let dirty = self.tabs[self.active].is_dirty();
+                let response = ui.put(notes_rect, egui::Button::new("")
+                    .fill(if self.notes_open { colors.hover } else { colors.title })
+                    .stroke(Stroke::new(1.0, colors.hairline))
+                    .selected(self.notes_open));
+                response.widget_info(|| egui::WidgetInfo::labeled(
+                    egui::Role::Button, true, format!("Switch note: {title}"),
+                ));
+                let galley = elided(ui.painter(), &title, FontId::proportional(13.0),
+                    colors.ink, (notes_rect.width() - if dirty { 46.0 } else { 34.0 }).max(1.0));
+                ui.painter().galley(
+                    pos2(notes_rect.left() + 10.0, notes_rect.center().y - galley.size().y / 2.0),
+                    galley, colors.ink,
+                );
+                if dirty {
+                    ui.painter().circle_filled(
+                        pos2(notes_rect.right() - 28.0, notes_rect.center().y),
+                        2.5, colors.accent,
                     );
                 }
+                let chevron_y = if self.notes_open { -2.0 } else { 2.0 };
+                ui.painter().add(egui::Shape::line(
+                    vec![
+                        pos2(notes_rect.right() - 16.0, notes_rect.center().y - chevron_y),
+                        pos2(notes_rect.right() - 12.0, notes_rect.center().y + chevron_y),
+                        pos2(notes_rect.right() - 8.0, notes_rect.center().y - chevron_y),
+                    ],
+                    Stroke::new(1.2, colors.muted),
+                ));
+                if response.clicked() {
+                    self.notes_open = !self.notes_open;
+                    self.file_open = false;
+                    self.more_open = false;
+                    self.hub_open = false;
+                    self.settings_open = false;
+                    self.input = None;
+                    self.focus_editor = !self.notes_open;
+                }
+                response.on_hover_text(format!("Switch note\n{title}{}",
+                    if dirty { "\nUnsaved changes" } else { "" }));
+                self.more_anchor = more_rect;
+                let response = ui.put(more_rect, egui::Button::new("\u{2026}")
+                    .selected(self.more_open).frame_when_inactive(self.more_open));
+                response.widget_info(|| egui::WidgetInfo::labeled(
+                    egui::Role::Button, true, "Note actions",
+                ));
+                if response.clicked() {
+                    self.more_open = !self.more_open;
+                    self.notes_open = false;
+                    self.file_open = false;
+                    self.hub_open = false;
+                    self.settings_open = false;
+                    self.input = None;
+                    self.focus_editor = !self.more_open;
+                }
+                response.on_hover_text("Note actions");
                 if !self.native_frame {
+                    ui.painter().vline(bar.right() - buttons_w - 4.0,
+                        bar.top() + 12.0..=bar.bottom() - 12.0, Stroke::new(1.0, colors.hairline));
                     Self::draw_window_buttons(ui, bar, maximized, &mut actions);
                     if !on_edge {
                         if drag.double_clicked() {
@@ -965,238 +1066,107 @@ impl NoteVibe {
         }
     }
 
-    fn draw_tabs(&self, ui: &mut Ui, bar: Rect, right: f32, actions: &mut Vec<TabAction>) {
-        ui.painter().text(pos2(bar.left() + 54.0, bar.center().y), Align2::CENTER_CENTER,
-            "N", FontId::new(19.0, theme::bold()), theme::palette(ui.ctx()).accent);
-        let clip = Rect::from_min_max(pos2(bar.left() + 74.0, bar.top()), pos2(right, bar.bottom()));
-        let mut clipped = ui.new_child(egui::UiBuilder::new().max_rect(clip));
-        clipped.set_clip_rect(clip);
-        egui::ScrollArea::horizontal()
-            .id_salt("nv-title-tabs")
-            .auto_shrink([false, false])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(&mut clipped, |ui| {
-                let row = Rect::from_min_size(ui.cursor().min, clip.size());
-                self.draw_tab_contents(ui, row, actions);
-            });
-    }
-
-    fn sheet_header(&mut self, ui: &mut Ui) -> Option<TabAction> {
-        if self.workflow != Workflow::WritingSheet {
-            return None;
+    fn show_notes(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if !self.notes_open {
+            return;
         }
-        let colors = theme::palette(ui.ctx());
         let mut chosen = None;
-        egui::Panel::top("nv-sheet-header")
-            .exact_size(46.0)
-            .show_separator_line(false)
-            .frame(Frame::NONE.fill(colors.title))
-            .show(ui, |ui| {
-                let bar = ui.max_rect();
-                ui.scope_builder(
-                    egui::UiBuilder::new().max_rect(Rect::from_min_size(
-                        bar.left_top() + vec2(16.0, 9.0),
-                        vec2(190.0, 28.0),
-                    )),
-                    |ui| {
-                        egui::ComboBox::from_id_salt("nv-sheet-notes")
-                            .selected_text(format!("Notes \u{00b7} {}", self.tabs.len() + self.hidden.len()))
-                            .width(174.0)
-                            .show_ui(ui, |ui| {
-                                for (index, tab) in self.tabs.iter().enumerate() {
-                                    if ui.selectable_label(index == self.active, tab.title()).clicked() {
+        let area = egui::Area::new(Id::unique("nv-note-switcher"))
+            .order(Order::Foreground)
+            .constrain_to(ctx.content_rect().shrink(8.0))
+            .fixed_pos(self.notes_anchor.left_bottom() + vec2(0.0, 6.0))
+            .fade_in(false)
+            .show(ctx, |ui| {
+                popover_frame(ctx).inner_margin(8).show(ui, |ui| {
+                    ui.set_width(300.0_f32.min(ctx.content_rect().width() - 32.0));
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 90.0).max(80.0))
+                        .show(ui, |ui| {
+                            ui.small(egui::RichText::new("OPEN NOTES").color(theme::palette(ctx).soft));
+                            for (index, tab) in self.tabs.iter().enumerate().filter(|(_, tab)| tab.loaded) {
+                                let title = tab.title();
+                                if ui.add_sized(vec2(ui.available_width(), 32.0),
+                                    egui::Button::selectable(index == self.active,
+                                        format!("{}  {title}{}", if index == self.active { "\u{2713}" } else { "\u{2022}" },
+                                            if tab.is_dirty() { " *" } else { "" }))
+                                        .shortcut_text("").wrap())
+                                    .on_hover_text(tab.meta.path.as_ref().map_or_else(|| title.clone(), |p| p.display().to_string()))
+                                    .clicked()
+                                {
+                                    chosen = Some(TabAction::Activate(index));
+                                }
+                            }
+                            if !self.hidden.is_empty() || self.tabs.iter().any(|tab| !tab.loaded) {
+                                ui.separator();
+                                ui.small(egui::RichText::new("PREVIOUS SESSION").color(theme::palette(ctx).soft));
+                                for (index, tab) in self.tabs.iter().enumerate().filter(|(_, tab)| !tab.loaded) {
+                                    if ui.add_sized(vec2(ui.available_width(), 32.0),
+                                        egui::Button::selectable(index == self.active,
+                                            format!("\u{21ba}  {}", tab.title())).shortcut_text("").wrap())
+                                        .on_hover_text(tab.meta.path.as_ref().map_or_else(|| tab.title(), |p| p.display().to_string()))
+                                        .clicked()
+                                    {
                                         chosen = Some(TabAction::Activate(index));
                                     }
                                 }
-                                if !self.hidden.is_empty() {
-                                    ui.separator();
-                                    ui.label("Previous notes");
-                                    for (index, meta) in self.hidden.iter().enumerate() {
-                                        if ui.selectable_label(false, Tab::from_previous(meta.clone()).title()).clicked() {
-                                            chosen = Some(TabAction::ActivateHidden(index));
-                                        }
+                                for (index, meta) in self.hidden.iter().enumerate() {
+                                    if ui.add_sized(vec2(ui.available_width(), 32.0),
+                                        egui::Button::new(format!("\u{21ba}  {}", Tab::from_previous(meta.clone()).title()))
+                                            .frame_when_inactive(false).shortcut_text("").wrap())
+                                        .on_hover_text(meta.path.as_ref().map_or_else(|| meta.title.clone(), |p| p.display().to_string()))
+                                        .clicked()
+                                    {
+                                        chosen = Some(TabAction::ActivateHidden(index));
                                     }
                                 }
-                                ui.separator();
-                                if ui.button("New note").clicked() {
-                                    chosen = Some(TabAction::New);
-                                }
-                            });
-                    },
-                );
-                let galley = elided(
-                    ui.painter(),
-                    &self.tabs[self.active].title(),
-                    FontId::new(16.0, theme::document()),
-                    colors.ink,
-                    (bar.width() - 280.0).max(40.0),
-                );
-                let x = bar.center().x.clamp(
-                    bar.left() + 220.0 + galley.size().x / 2.0,
-                    bar.right() - 52.0 - galley.size().x / 2.0,
-                );
-                ui.painter().galley(
-                    pos2(x - galley.size().x / 2.0, bar.center().y - galley.size().y / 2.0),
-                    galley,
-                    colors.ink,
-                );
-                let close_rect = Rect::from_center_size(
-                    pos2(bar.right() - 30.0, bar.center().y),
-                    vec2(28.0, 28.0),
-                );
-                if ui.put(close_rect, egui::Button::new("\u{00d7}"))
-                    .on_hover_text("Close note (Ctrl+W)")
-                    .clicked()
-                {
-                    chosen = Some(TabAction::Close(self.active));
-                }
+                            }
+                        });
+                });
             });
-        chosen
+        if let Some(action) = chosen {
+            self.notes_open = false;
+            self.focus_editor = true;
+            self.apply(action, ctx, frame);
+        } else if clicked_outside(ctx, area.response.rect, self.notes_anchor) {
+            self.notes_open = false;
+            self.focus_editor = true;
+        }
     }
 
-    fn draw_tab_contents(&self, ui: &mut Ui, bar: Rect, actions: &mut Vec<TabAction>) {
-        let colors = theme::palette(ui.ctx());
-        let painter = ui.painter().clone();
-        let regular = FontId::proportional(13.0);
-        let strong = FontId::new(13.0, theme::semibold());
-        let more_font = FontId::proportional(12.5);
-        let more_label =
-            (!self.hidden.is_empty()).then(|| format!("\u{21ba} {} more", self.hidden.len()));
-        let more_w = more_label.as_ref().map_or(0.0, |label| {
-            painter
-                .layout_no_wrap(label.clone(), more_font.clone(), colors.muted)
-                .size()
-                .x
-                + 22.0
-        });
-        let mut x = bar.left();
-        let available = (bar.width() - 40.0 - more_w - 4.0 * self.tabs.len() as f32).max(80.0);
-
-        let titles: Vec<String> = self.tabs.iter().map(Tab::title).collect();
-        let natural: Vec<f32> = titles
-            .iter()
-            .map(|title| {
-                painter.layout_no_wrap(title.clone(), strong.clone(), colors.ink).size().x
-                    + TAB_PAD * 2.0
-                    + TAB_CLOSE_W
-            })
-            .collect();
-        let total: f32 = natural.iter().sum();
-        let scale = if total > available { available / total } else { 1.0 };
-
-        for (index, tab) in self.tabs.iter().enumerate() {
-            let width = (natural[index] * scale).clamp(56.0, 240.0);
-            let rect = Rect::from_min_size(pos2(x, bar.top() + 7.0), vec2(width, bar.height() - 14.0));
-            x += width + 4.0;
-            let is_active = index == self.active;
-            let response = ui.interact(rect, Id::unique(("nv-tab", tab.meta.id)), Sense::click());
-            if is_active && self.focus_editor {
-                response.scroll_to_me(Some(egui::Align::Center));
-            }
-            let close_rect = Rect::from_center_size(
-                pos2(rect.right() - TAB_PAD / 2.0 - TAB_CLOSE_W / 2.0 + 2.0, rect.center().y),
-                vec2(18.0, 18.0),
-            );
-            let close = ui.interact(close_rect, Id::unique(("nv-tab-close", tab.meta.id)), Sense::click());
-            let hovered = response.hovered() || close.hovered();
-            if response.clicked() && !is_active {
-                actions.push(TabAction::Activate(index));
-            }
-            if response.middle_clicked() || close.clicked() {
-                actions.push(TabAction::Close(index));
-            }
-
-            if is_active || hovered {
-                painter.rect_filled(rect, self.design_style.corners(), colors.hover);
-                if is_active && self.design_style != DesignStyle::Nordic {
-                    painter.hline(
-                        rect.x_range(),
-                        rect.bottom() - 0.5,
-                        Stroke::new(2.0, colors.accent),
-                    );
-                }
-            }
-            let color = if is_active || hovered { colors.ink } else { colors.soft };
-            let font = if is_active { strong.clone() } else { regular.clone() };
-            let text_w = width - TAB_PAD - TAB_CLOSE_W - 8.0;
-            let galley = elided(&painter, &titles[index], font, color, text_w);
-            painter.galley(
-                pos2(rect.left() + TAB_PAD, rect.center().y - galley.size().y / 2.0),
-                galley,
-                color,
-            );
-            if hovered {
-                if close.hovered() {
-                    painter.rect_filled(close_rect, CornerRadius::same(4), colors.background);
-                }
-                let c = close_rect.center();
-                let s = 3.5;
-                let stroke = Stroke::new(1.2, colors.ink);
-                painter.line_segment([c + vec2(-s, -s), c + vec2(s, s)], stroke);
-                painter.line_segment([c + vec2(-s, s), c + vec2(s, -s)], stroke);
-            } else if tab.is_dirty() {
-                painter.circle_filled(close_rect.center(), 3.0, colors.accent);
-            }
-            if tab.meta.path.is_some() || titles[index].ends_with('\u{2026}') {
-                let tip = tab
-                    .meta
-                    .path
-                    .as_ref()
-                    .map_or_else(|| titles[index].clone(), |path| path.display().to_string());
-                response.on_hover_text(tip);
-            }
+    fn show_note_actions(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if !self.more_open {
+            return;
         }
-
-        let plus = Rect::from_min_size(pos2(x + 4.0, bar.top() + 5.0), vec2(30.0, bar.height() - 11.0));
-        let plus_response = ui.interact(plus, Id::unique("nv-new-tab"), Sense::click());
-        if plus_response.hovered() {
-            painter.rect_filled(plus, CornerRadius::same(7), colors.hover);
+        let mut chosen = None;
+        let area = egui::Area::new(Id::unique("nv-note-actions"))
+            .order(Order::Foreground)
+            .constrain_to(ctx.content_rect().shrink(8.0))
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(self.more_anchor.right_bottom() + vec2(0.0, 6.0))
+            .fade_in(false)
+            .show(ctx, |ui| {
+                popover_frame(ctx).inner_margin(8).show(ui, |ui| {
+                    ui.set_min_width(200.0);
+                    for (label, shortcut, action) in [
+                        ("Save as...", "Ctrl+Shift+S", TabAction::SaveAs),
+                        ("Close note", "Ctrl+W", TabAction::Close(self.active)),
+                    ] {
+                        if ui.add(egui::Button::new(label).shortcut_text(shortcut)
+                            .min_size(vec2(ui.available_width(), 30.0))).clicked()
+                        {
+                            chosen = Some(action);
+                        }
+                    }
+                });
+            });
+        if let Some(action) = chosen {
+            self.more_open = false;
+            self.focus_editor = true;
+            self.apply(action, ctx, frame);
+        } else if clicked_outside(ctx, area.response.rect, self.more_anchor) {
+            self.more_open = false;
+            self.focus_editor = true;
         }
-        let c = plus.center();
-        let stroke = Stroke::new(1.2, colors.ink);
-        painter.hline((c.x - 6.0)..=(c.x + 6.0), c.y, stroke);
-        painter.vline(c.x, (c.y - 6.0)..=(c.y + 6.0), stroke);
-        if plus_response.clicked() {
-            actions.push(TabAction::New);
-        }
-        plus_response.on_hover_text("New tab (Ctrl+T)");
-
-        let mut end = plus.right();
-        if let Some(label) = more_label {
-            let galley = painter.layout_no_wrap(label, more_font, colors.muted);
-            let rect = Rect::from_min_size(
-                pos2(plus.right() + 6.0, bar.top() + 7.0),
-                vec2(galley.size().x + 16.0, bar.height() - 15.0),
-            );
-            let response = ui.interact(rect, Id::unique("nv-more-tabs"), Sense::click());
-            end = rect.right();
-            let color = if response.hovered() { colors.ink } else { colors.muted };
-            if response.hovered() {
-                painter.rect_filled(rect, CornerRadius::same(4), colors.hover);
-            }
-            painter.galley_with_override_text_color(
-                pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
-                galley,
-                color,
-            );
-            if response.clicked() {
-                actions.push(TabAction::RestoreHidden);
-            }
-            let mut names: Vec<String> = self
-                .hidden
-                .iter()
-                .take(15)
-                .map(|meta| Tab::from_previous(meta.clone()).title())
-                .collect();
-            if self.hidden.len() > names.len() {
-                names.push(format!("\u{2026} and {} more", self.hidden.len() - names.len()));
-            }
-            response.on_hover_text(format!(
-                "Restore previous tabs (Ctrl+Shift+T)\n\n{}",
-                names.join("\n")
-            ));
-        }
-        ui.allocate_space(vec2(end - bar.left(), bar.height()));
     }
 
     fn draw_window_buttons(ui: &mut Ui, bar: Rect, maximized: bool, actions: &mut Vec<TabAction>) {
@@ -1388,7 +1358,7 @@ impl NoteVibe {
                     });
                 ui.label(match self.workflow {
                     Workflow::WritingSheet => "A centered writing column with notes in a chooser.",
-                    Workflow::RevisionBench => "Tabs and a side-by-side AI review pane, opened on demand.",
+                    Workflow::RevisionBench => "A wider editor and a side-by-side AI review pane, opened on demand.",
                 });
                 ui.separator();
                 ui.label("Style");
@@ -1475,6 +1445,8 @@ impl NoteVibe {
         self.hub_open = !self.hub_open;
         self.hub_focus = self.hub_open;
         self.file_open = false;
+        self.notes_open = false;
+        self.more_open = false;
         self.input = None;
         self.focus_editor = !self.hub_open;
     }
@@ -1500,8 +1472,7 @@ impl NoteVibe {
                         ("Open...", "Ctrl+O", TabAction::Open),
                         ("Save", "Ctrl+S", TabAction::Save),
                         ("Save as...", "Ctrl+Shift+S", TabAction::SaveAs),
-                        (if self.workflow == Workflow::WritingSheet { "Close note" } else { "Close tab" },
-                            "Ctrl+W", TabAction::Close(self.active)),
+                        ("Close note", "Ctrl+W", TabAction::Close(self.active)),
                     ] {
                         let button = egui::Button::new(label)
                             .shortcut_text(shortcut)
@@ -1609,11 +1580,14 @@ impl NoteVibe {
 
         let tab_id = self.tabs[self.active].meta.id;
         let id = editor_id(tab_id);
-        let locked = self.op.as_ref().is_some_and(|op| op.tab_id == tab_id) || self.settings_open;
+        let locked = self.op.as_ref().is_some_and(|op| op.tab_id == tab_id)
+            || self.settings_open || self.notes_open || self.more_open;
         let highlight = self.highlight_for(tab_id);
         if !locked
             && !self.hub_open
             && !self.file_open
+            && !self.notes_open
+            && !self.more_open
             && !self.settings_open
             && (self.focus_editor
                 || (self.input.is_none() && ctx.memory(|m| m.focused().is_none())))
@@ -1627,11 +1601,7 @@ impl NoteVibe {
         let mut focused = false;
         let mut cursor: Option<CCursorRange> = None;
         egui::CentralPanel::no_frame()
-            .frame(Frame::NONE.fill(if self.workflow == Workflow::WritingSheet {
-                colors.title
-            } else {
-                colors.background
-            }))
+            .frame(Frame::NONE.fill(colors.background))
             .show(ui, |ui| {
                 let panel = ui.max_rect();
                 let clearance = if self.review_in_pane() { 0.0 } else { COMPANION_CLEARANCE };
@@ -1645,21 +1615,6 @@ impl NoteVibe {
                     margin
                 };
                 let min_height = (panel.height() - 64.0).max(80.0);
-                if self.workflow == Workflow::WritingSheet {
-                    let sheet = Rect::from_min_max(
-                        pos2(panel.left() + margin - 12.0, panel.top() + 10.0),
-                        pos2(panel.left() + margin + column + 12.0, panel.bottom()),
-                    );
-                    ui.painter().rect_filled(sheet, self.design_style.corners(), colors.background);
-                    if self.design_style == DesignStyle::Paper {
-                        ui.painter().rect_stroke(
-                            sheet,
-                            self.design_style.corners(),
-                            Stroke::new(1.0, colors.hairline),
-                            StrokeKind::Inside,
-                        );
-                    }
-                }
                 let tab = &mut self.tabs[self.active];
                 let is_markdown = tab.meta.mode == Mode::Markdown;
                 let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
@@ -2321,17 +2276,14 @@ impl eframe::App for NoteVibe {
         self.track_window(&ctx);
         self.edge = if self.native_frame { None } else { Self::resize_edge(&ctx) };
         self.title_bar(ui, frame);
-        let sheet_action = self.sheet_header(ui);
         self.status_bar(ui);
         self.review_panel(ui);
         self.editor(ui);
-        if let Some(action) = sheet_action {
-            self.apply(action, &ctx, frame);
-            ctx.request_repaint();
-        }
         self.show_companion(&ctx);
         self.show_hub(&ctx);
         self.show_file_menu(&ctx, frame);
+        self.show_notes(&ctx, frame);
+        self.show_note_actions(&ctx, frame);
         self.show_settings(&ctx);
         self.apply_edge(&ctx);
         self.sync_window_title(&ctx);
@@ -2521,9 +2473,14 @@ mod tests {
     }
 
     fn run_frame(ctx: &egui::Context, app: &mut NoteVibe, frame: &mut eframe::Frame, events: Vec<egui::Event>) -> egui::FullOutput {
+        let size = vec2(480.0, if app.settings_open { 640.0 } else { 360.0 });
+        run_frame_sized(ctx, app, frame, events, size)
+    }
+
+    fn run_frame_sized(ctx: &egui::Context, app: &mut NoteVibe, frame: &mut eframe::Frame, events: Vec<egui::Event>, size: Vec2) -> egui::FullOutput {
         let mut output = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, if app.settings_open { 640.0 } else { 360.0 }))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
                 time: Some(ctx.cumulative_frame_nr() as f64 * 0.25),
                 events,
                 ..egui::RawInput::default()
@@ -2691,24 +2648,27 @@ mod tests {
     }
 
     #[test]
-    fn sheet_close_button_closes_active_note_and_keeps_an_editable_sheet() {
+    fn overflow_closes_active_note_and_keeps_an_editable_sheet() {
         let (ctx, mut app, mut frame) = headless_app();
         app.workflow = Workflow::WritingSheet;
         let first_id = app.tabs[0].meta.id;
         app.new_tab();
         run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let more = app.more_anchor.center();
+        click(&ctx, &mut app, &mut frame, more);
         let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
-        let close = label_center(&output, "\u{00d7}");
-        assert!(close.x > 430.0 && close.y > TITLE_H);
-        click(&ctx, &mut app, &mut frame, close);
+        label_center(&output, "Save as...");
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Close note"));
+        assert!(!app.more_open);
         assert_eq!(app.tabs.len(), 1);
         assert_eq!(app.tabs[0].meta.id, first_id);
         assert_eq!(app.active, 0);
         assert!(app.persist_due.is_some());
         run_frame(&ctx, &mut app, &mut frame, Vec::new());
         assert!(ctx.memory(|m| m.has_focus(editor_id(first_id))));
+        click(&ctx, &mut app, &mut frame, more);
         let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
-        click(&ctx, &mut app, &mut frame, label_center(&output, "\u{00d7}"));
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Close note"));
         assert_eq!(app.tabs.len(), 1);
         assert_ne!(app.tabs[0].meta.id, first_id);
         assert!(app.tabs[0].text.is_empty());
@@ -2717,6 +2677,131 @@ mod tests {
         click(&ctx, &mut app, &mut frame, menu);
         let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
         label_center(&output, "Close note");
+    }
+
+    #[test]
+    fn note_switcher_groups_previous_notes_and_loads_only_the_chosen_note() {
+        let (ctx, mut app, mut frame) = headless_app();
+        let path = std::env::temp_dir().join(format!("notevibe-switcher-{}.txt", std::process::id()));
+        std::fs::write(&path, "Restored writing").unwrap();
+        app.tabs.push(Tab::from_previous(TabMeta {
+            id: 100,
+            title: "Not loaded".into(),
+            ..TabMeta::default()
+        }));
+        app.hidden.push(TabMeta { id: 101, path: Some(path.clone()), ..TabMeta::default() });
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let trigger = app.notes_anchor.center();
+        click(&ctx, &mut app, &mut frame, trigger);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(app.notes_open);
+        label_center(&output, "OPEN NOTES");
+        label_center(&output, "PREVIOUS SESSION");
+        label_center(&output, "\u{2713}  Untitled");
+        label_center(&output, "\u{21ba}  Not loaded");
+        assert!(!app.tabs[1].loaded);
+        assert_eq!(app.hidden.len(), 1);
+        assert!(app.ai.is_none());
+        let chosen = format!("\u{21ba}  {}", path.file_name().unwrap().to_string_lossy());
+        click(&ctx, &mut app, &mut frame, label_center(&output, &chosen));
+        assert!(!app.notes_open);
+        assert!(app.hidden.is_empty());
+        assert_eq!(app.tabs[app.active].meta.id, 101);
+        assert_eq!(app.tabs[app.active].text, "Restored writing");
+        assert!(!app.tabs.iter().find(|t| t.meta.id == 100).unwrap().loaded);
+        assert_eq!(app.tabs.len(), 2); // the pristine startup note is replaced
+        click(&ctx, &mut app, &mut frame, trigger);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        label_center(&output, &format!("\u{2713}  {}", path.file_name().unwrap().to_string_lossy()));
+        assert!(app.ai.is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn compact_header_new_switching_and_menu_dismissal_preserve_editing() {
+        for workflow in [Workflow::WritingSheet, Workflow::RevisionBench] {
+            let (ctx, mut app, mut frame) = headless_app();
+            app.workflow = workflow;
+            app.tabs[0].text = "My draft".into();
+            let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+            label_center(&output, "NoteVibe");
+            label_center(&output, "My draft");
+            assert!(app.file_anchor.right() < app.notes_anchor.left());
+            assert!(app.notes_anchor.width() >= 50.0);
+            assert!(app.notes_anchor.right() < app.new_anchor.left());
+            assert!(app.new_anchor.right() < app.appearance_anchor.left());
+            assert!(app.appearance_anchor.right() < app.more_anchor.left());
+            assert!(app.more_anchor.right() < 480.0 - WINDOW_BUTTON_W * 3.0);
+            let new = app.new_anchor.center();
+            click(&ctx, &mut app, &mut frame, new);
+            assert_eq!(app.tabs.len(), 2);
+            assert!(app.tabs[app.active].text.is_empty());
+            let notes = app.notes_anchor.center();
+            click(&ctx, &mut app, &mut frame, notes);
+            run_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Text("Do not edit".into())]);
+            assert!(app.tabs[app.active].text.is_empty());
+            let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+            click(&ctx, &mut app, &mut frame, label_center(&output, "\u{2022}  My draft *"));
+            assert_eq!(app.active, 0);
+            assert!(!app.notes_open);
+            click(&ctx, &mut app, &mut frame, notes);
+            run_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Key {
+                key: Key::Escape, physical_key: None, pressed: true, repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            assert!(!app.notes_open);
+            assert!(ctx.memory(|m| m.has_focus(editor_id(app.tabs[0].meta.id))));
+            let more = app.more_anchor.center();
+            click(&ctx, &mut app, &mut frame, more);
+            assert!(app.more_open);
+            click(&ctx, &mut app, &mut frame, notes);
+            assert!(app.notes_open);
+            assert!(!app.more_open);
+            click(&ctx, &mut app, &mut frame, pos2(200.0, 315.0));
+            assert!(!app.notes_open);
+            click(&ctx, &mut app, &mut frame, more);
+            click(&ctx, &mut app, &mut frame, pos2(200.0, 315.0));
+            assert!(!app.more_open);
+            run_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Text("!".into())]);
+            assert!(app.tabs[0].text.contains('!'));
+            assert!(app.ai.is_none());
+        }
+    }
+
+    #[test]
+    fn header_and_long_note_list_fit_minimum_and_normal_window_sizes() {
+        for size in [vec2(480.0, 300.0), vec2(1060.0, 720.0)] {
+            for native_frame in [false, true] {
+                let (ctx, mut app, mut frame) = headless_app();
+                app.native_frame = native_frame;
+                app.tabs[0].meta.path = Some(PathBuf::from("a-very-long-document-name-that-must-not-overlap-the-header-controls.md"));
+                app.tabs[0].saved_rev = Some(0);
+                app.hidden = (100..150).map(|id| TabMeta {
+                    id,
+                    title: format!("Previous session note {id}"),
+                    ..TabMeta::default()
+                }).collect();
+                run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
+                assert!(app.notes_anchor.width() >= 50.0);
+                assert!(app.notes_anchor.right() < app.new_anchor.left());
+                if size.x > 560.0 {
+                    let output = run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
+                    label_center(&output, "+ New");
+                }
+                for (id, notes) in [("nv-note-switcher", true), ("nv-note-actions", false)] {
+                    app.notes_open = notes;
+                    app.more_open = !notes;
+                    for _ in 0..3 {
+                        run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
+                    }
+                    let popup = ctx.memory(|m| m.area_rect(Id::unique(id))).unwrap();
+                    assert!(Rect::from_min_size(Pos2::ZERO, size).contains_rect(popup),
+                        "{id} {popup:?} does not fit {size:?}");
+                }
+                assert_eq!(app.hidden.len(), 50);
+                assert!(app.ai.is_none());
+            }
+        }
     }
 
     #[test]
@@ -2941,7 +3026,7 @@ mod tests {
         assert!(app.file_open);
         assert!(!app.hub_open);
         let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
-        for label in ["Open...", "Save", "Save as...", "Close tab"] {
+        for label in ["Open...", "Save", "Save as...", "Close note"] {
             label_center(&output, label);
         }
         click(&ctx, &mut app, &mut frame, label_center(&output, "New"));
