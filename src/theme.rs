@@ -115,7 +115,7 @@ impl Palette {
                 ink: Color32::from_rgb(0x30, 0x2B, 0x24),
                 soft: Color32::from_rgb(0x65, 0x58, 0x46),
                 muted: Color32::from_rgb(0x73, 0x65, 0x51),
-                faint: Color32::from_rgb(0x79, 0x69, 0x54),
+                faint: Color32::from_rgb(0x75, 0x66, 0x50),
                 quote: Color32::from_rgb(0x65, 0x58, 0x46),
                 hairline: Color32::from_rgb(0xD9, 0xD0, 0xC0),
                 hover: Color32::from_rgb(0xEA, 0xE0, 0xCC),
@@ -145,7 +145,7 @@ impl Palette {
                 ink: Color32::from_rgb(0x29, 0x33, 0x2E),
                 soft: Color32::from_rgb(0x4F, 0x61, 0x56),
                 muted: Color32::from_rgb(0x60, 0x70, 0x65),
-                faint: Color32::from_rgb(0x66, 0x73, 0x6B),
+                faint: Color32::from_rgb(0x60, 0x6E, 0x64),
                 quote: Color32::from_rgb(0x4F, 0x61, 0x56),
                 hairline: Color32::from_rgb(0xCE, 0xD8, 0xCE),
                 hover: Color32::from_rgb(0xDE, 0xE7, 0xDA),
@@ -177,6 +177,16 @@ pub fn design_style(ctx: &egui::Context) -> DesignStyle {
 
 pub fn palette(ctx: &egui::Context) -> Palette {
     Palette::new(ctx.theme() == egui::Theme::Dark, design_style(ctx))
+}
+
+pub fn accent_text(ctx: &egui::Context) -> Color32 {
+    if design_style(ctx) == DesignStyle::Swiss {
+        Color32::BLACK
+    } else if ctx.theme() == egui::Theme::Dark {
+        palette(ctx).background
+    } else {
+        WHITE
+    }
 }
 
 pub fn bold() -> FontFamily {

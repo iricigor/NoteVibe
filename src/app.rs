@@ -719,7 +719,6 @@ impl NoteVibe {
             TabAction::Settings => {
                 self.settings_open = true;
                 self.file_open = false;
-                self.settings_open = false;
                 self.hub_open = false;
                 self.input = None;
                 self.focus_editor = false;
@@ -1276,7 +1275,7 @@ impl NoteVibe {
                         label
                     }
                     Mode::Markdown => {
-                        let foreground = if ui.visuals().dark_mode { colors.background } else { WHITE };
+                        let foreground = theme::accent_text(ui.ctx());
                         let galley = painter.layout_no_wrap("Markdown".to_owned(), FontId::new(11.5, theme::semibold()), foreground);
                         let pill = Rect::from_min_size(pos2(x, y - 9.0), vec2(galley.size().x + 16.0, 18.0));
                         painter.rect_filled(pill, CornerRadius::same(9), colors.accent);
@@ -1936,8 +1935,8 @@ impl NoteVibe {
                             ).wrap());
                         }
                     });
+                let foreground = theme::accent_text(ui.ctx());
                 ui.columns(3, |columns| {
-                    let foreground = if ui.visuals().dark_mode { colors.background } else { WHITE };
                     let button = egui::Button::new(egui::RichText::new("Accept").color(foreground))
                         .fill(colors.accent);
                     accept = columns[0].add_enabled_ui(op.done, |ui| {
@@ -2600,6 +2599,7 @@ mod tests {
         app.activate(0);
         app.workflow = Workflow::WritingSheet;
         assert!(!app.review_in_pane());
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
         let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
         label_center(&output, "Formal \u{00b7} Copilot");
         app.workflow = Workflow::RevisionBench;
