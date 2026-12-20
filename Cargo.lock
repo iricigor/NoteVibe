@@ -1503,9 +1503,12 @@ dependencies = [
  "ico",
  "memmap2",
  "rfd",
+ "semver",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
+ "ureq",
  "windows-sys 0.61.2",
 ]
 

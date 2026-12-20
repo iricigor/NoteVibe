@@ -21,6 +21,7 @@ use crate::markdown;
 use crate::startup::{self, Milestones};
 use crate::textio;
 use crate::theme::{self, Appearance, DesignStyle, WHITE};
+use crate::updates;
 
 const TITLE_H: f32 = 46.0;
 const STATUS_H: f32 = 32.0;
@@ -113,6 +114,7 @@ enum TabAction {
     Save,
     SaveAs,
     Settings,
+    CheckUpdates,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -203,6 +205,12 @@ pub struct NoteVibe {
     ai_internet_search: bool,
     autosave_due: Instant,
     settings_open: bool,
+    updates_open: bool,
+    update_worker: Option<mpsc::Receiver<updates::Event>>,
+    available_update: Option<updates::Update>,
+    update_message: String,
+    update_failed: bool,
+    update_installing: bool,
     appearance_anchor: Rect,
     file_open: bool,
     file_anchor: Rect,
@@ -274,6 +282,12 @@ impl NoteVibe {
             autosave_due: Instant::now() + Duration::from_secs(u64::from(session.autosave.seconds.max(1))),
             ai_internet_search: session.ai_internet_search,
             settings_open: false,
+            updates_open: false,
+            update_worker: None,
+            available_update: None,
+            update_message: "Check GitHub for a newer version.".into(),
+            update_failed: false,
+            update_installing: false,
             appearance_anchor: Rect::NOTHING,
             file_open: false,
             file_anchor: Rect::NOTHING,
@@ -749,6 +763,12 @@ impl NoteVibe {
                 self.input = None;
                 self.focus_editor = false;
             }
+            TabAction::CheckUpdates => {
+                self.updates_open = true;
+                self.file_open = false;
+                self.hub_open = false;
+                self.begin_update(ctx, None);
+            }
         }
     }
 
@@ -759,7 +779,7 @@ impl NoteVibe {
         let command = Modifiers::COMMAND;
         let command_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let pressed = |modifiers: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(modifiers, key));
-        if (self.hub_open || self.file_open || self.notes_open || self.more_open || self.settings_open)
+        if (self.hub_open || self.file_open || self.notes_open || self.more_open || self.settings_open || self.updates_open)
             && pressed(Modifiers::NONE, Key::Escape)
         {
             self.hub_open = false;
@@ -767,6 +787,7 @@ impl NoteVibe {
             self.notes_open = false;
             self.more_open = false;
             self.settings_open = false;
+            self.updates_open = false;
             self.focus_editor = true;
         }
         if pressed(command, Key::K) {
@@ -1334,6 +1355,102 @@ impl NoteVibe {
     // -----------------------------------------------------------------------------------------
     // On-demand command surfaces
 
+    fn update_error(&mut self, message: String) {
+        startup::log(&message);
+        self.status = Some(StatusMsg::error(message.clone()));
+        self.update_message = message;
+        self.update_failed = true;
+    }
+
+    fn begin_update(&mut self, ctx: &egui::Context, update: Option<updates::Update>) {
+        if self.update_worker.is_some() {
+            return;
+        }
+        self.update_failed = false;
+        self.update_installing = false;
+        self.update_message = if update.is_some() {
+            "Downloading and verifying the update...".into()
+        } else {
+            "Checking GitHub releases...".into()
+        };
+        match updates::start(ctx, update) {
+            Ok(receiver) => self.update_worker = Some(receiver),
+            Err(message) => self.update_error(message),
+        }
+    }
+
+    fn poll_updates(&mut self) {
+        let Some(receiver) = &self.update_worker else { return };
+        let event = match receiver.try_recv() {
+            Ok(event) => event,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.update_worker = None;
+                self.update_error("The update worker stopped. Check again to retry.".into());
+                return;
+            }
+        };
+        self.update_worker = None;
+        match event {
+            updates::Event::Checked(Ok(update)) => {
+                self.update_message = match &update {
+                    Some(update) => format!("NoteVibe {} is available.", update.version),
+                    None => "You are up to date.".into(),
+                };
+                self.available_update = update;
+            }
+            updates::Event::Downloaded(Ok(path)) => {
+                match updates::launch_installer(&path) {
+                    Ok(()) => {
+                        self.update_installing = true;
+                        self.update_message = "Installer opened. Follow its prompts to update this copy of NoteVibe. Close NoteVibe when asked, then relaunch it.".into();
+                    }
+                    Err(message) => self.update_error(message),
+                }
+            }
+            updates::Event::Checked(Err(message)) | updates::Event::Downloaded(Err(message)) => {
+                self.update_error(message);
+            }
+        }
+    }
+
+    fn show_updates(&mut self, ctx: &egui::Context) {
+        if !self.updates_open { return; }
+        let mut open = true;
+        egui::Window::new("NoteVibe updates")
+            .id(Id::unique("nv-updates"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .vscroll(true)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                ui.label(format!("Installed version: {}", env!("NOTEVIBE_BUILD_VERSION")));
+                ui.hyperlink_to("GitHub releases", updates::RELEASES_URL);
+                ui.separator();
+                if self.update_failed {
+                    ui.colored_label(theme::palette(ctx).accent, &self.update_message);
+                } else {
+                    ui.label(&self.update_message);
+                }
+                if self.update_worker.is_some() {
+                    ui.spinner();
+                }
+                if let Some(update) = self.available_update.clone() {
+                    ui.small("Downloads the Windows x64 installer, verifies its checksum, and opens it. The installer includes the Copilot runtime. Your notes and settings are kept.");
+                    if ui.add_enabled(self.update_worker.is_none() && !self.update_installing,
+                        egui::Button::new(format!("Update to {}", update.version))).clicked() {
+                        self.begin_update(ctx, Some(update));
+                    }
+                }
+                if ui.add_enabled(self.update_worker.is_none() && !self.update_installing,
+                    egui::Button::new("Check for updates")).clicked() {
+                    self.begin_update(ctx, None);
+                }
+            });
+        self.updates_open = open;
+    }
+
     fn show_settings(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
@@ -1402,6 +1519,11 @@ impl NoteVibe {
                     }
                 }
                 ui.separator();
+                if ui.button("Check for updates").clicked() {
+                    self.updates_open = true;
+                    self.begin_update(ctx, None);
+                }
+                ui.hyperlink_to("GitHub releases", updates::RELEASES_URL);
                 ui.hyperlink_to(
                     format!("About NoteVibe {}", env!("NOTEVIBE_BUILD_VERSION")),
                     env!("CARGO_PKG_REPOSITORY"),
@@ -1491,6 +1613,10 @@ impl NoteVibe {
                     if ui.add(egui::Button::new("Settings").min_size(vec2(ui.available_width(), 28.0))).clicked() {
                         chosen = Some(TabAction::Settings);
                     }
+                    if ui.add(egui::Button::new("Check for updates").min_size(vec2(ui.available_width(), 28.0))).clicked() {
+                        chosen = Some(TabAction::CheckUpdates);
+                    }
+                    ui.hyperlink_to("GitHub releases", updates::RELEASES_URL);
                 });
             });
         if let Some(action) = chosen {
@@ -2276,6 +2402,7 @@ impl eframe::App for NoteVibe {
         self.startup_tick(&ctx);
         self.poll_ai(&ctx);
         self.poll_preload();
+        self.poll_updates();
         self.handle_dropped_files(&ctx);
         self.handle_shortcuts(&ctx, frame);
         if !self.settings_open {
@@ -2293,6 +2420,7 @@ impl eframe::App for NoteVibe {
         self.show_notes(&ctx, frame);
         self.show_note_actions(&ctx, frame);
         self.show_settings(&ctx);
+        self.show_updates(&ctx);
         self.apply_edge(&ctx);
         self.sync_window_title(&ctx);
         if let Some(tab) = self.tabs.get(self.active)
@@ -2522,6 +2650,32 @@ mod tests {
         }).unwrap_or_else(|| panic!("Missing UI label: {label}"))
     }
 
+    fn scroll_to_label(ctx: &egui::Context, app: &mut NoteVibe, frame: &mut eframe::Frame, label: &str) -> Pos2 {
+        for _ in 0..12 {
+            let output = run_frame(ctx, app, frame, Vec::new());
+            if let Some(center) = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    let center = text.pos + text.galley.size() / 2.0;
+                    shape.clip_rect.contains(center).then_some(center)
+                }
+                _ => None,
+            }) {
+                return center;
+            }
+            run_frame(ctx, app, frame, vec![
+                egui::Event::PointerMoved(pos2(240.0, 300.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -80.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        panic!("Could not scroll to UI label: {label}");
+    }
+
     #[test]
     fn hub_uses_selection_or_whole_note_in_character_coordinates() {
         let mut tab = Tab::new_untitled(7);
@@ -2594,6 +2748,56 @@ mod tests {
     }
 
     #[test]
+    fn updates_are_reachable_from_file_menu_without_startup_network_or_note_changes() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.tabs[0].text = "Keep my draft".into();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(app.update_worker.is_none());
+        assert!(!app.updates_open);
+        let menu = app.file_anchor.center();
+        click(&ctx, &mut app, &mut frame, menu);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        label_center(&output, "GitHub releases");
+        // Hold a fake in-flight check so this UI test never contacts GitHub.
+        let (sender, receiver) = mpsc::channel();
+        app.update_worker = Some(receiver);
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Check for updates"));
+        assert!(app.updates_open);
+        assert!(!app.file_open);
+        sender.send(updates::Event::Checked(Ok(None))).unwrap();
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        label_center(&output, "You are up to date.");
+        label_center(&output, "GitHub releases");
+        assert!(app.update_worker.is_none());
+        assert!(app.available_update.is_none());
+        assert_eq!(app.tabs[0].text, "Keep my draft");
+        assert!(app.ai.is_none());
+    }
+
+    #[test]
+    fn update_failures_remain_visible_and_allow_retry() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.updates_open = true;
+        let (sender, receiver) = mpsc::channel();
+        app.update_worker = Some(receiver);
+        sender.send(updates::Event::Checked(Err("GitHub is unavailable".into()))).unwrap();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        label_center(&output, "GitHub is unavailable");
+        label_center(&output, "Check for updates");
+        assert!(app.update_failed);
+        assert!(app.update_worker.is_none());
+        assert!(!app.update_installing);
+        assert!(app.status.as_ref().unwrap().error);
+        let (sender, receiver) = mpsc::channel();
+        app.update_worker = Some(receiver);
+        drop(sender);
+        app.poll_updates();
+        assert!(app.update_message.contains("worker stopped"));
+        assert!(app.update_worker.is_none());
+    }
+
+    #[test]
     fn internet_search_setting_is_opt_in_and_does_not_start_ai() {
         let (ctx, mut app, mut frame) = headless_app();
         app.settings_open = true;
@@ -2601,25 +2805,15 @@ mod tests {
         assert!(!app.ai_internet_search);
         run_frame(&ctx, &mut app, &mut frame, Vec::new());
         run_frame(&ctx, &mut app, &mut frame, Vec::new());
-        run_frame(&ctx, &mut app, &mut frame, vec![
-            egui::Event::PointerMoved(pos2(240.0, 300.0)),
-            egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: vec2(0.0, -1000.0),
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Wheel,
-                modifiers: Modifiers::NONE,
-            },
-        ]);
-        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
-        click(&ctx, &mut app, &mut frame, label_center(&output, "Allow AI internet search"));
+        let checkbox = scroll_to_label(&ctx, &mut app, &mut frame, "Allow AI internet search");
+        click(&ctx, &mut app, &mut frame, checkbox);
         assert!(app.ai_internet_search);
         assert!(app.persist_due.is_some());
         assert_eq!(app.tabs[0].text, "Keep my draft");
         assert!(app.ai.is_none());
         assert!(matches!(app.ai_state, AiState::Off));
-        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
-        click(&ctx, &mut app, &mut frame, label_center(&output, "Allow AI internet search"));
+        let checkbox = scroll_to_label(&ctx, &mut app, &mut frame, "Allow AI internet search");
+        click(&ctx, &mut app, &mut frame, checkbox);
         assert!(!app.ai_internet_search);
     }
 

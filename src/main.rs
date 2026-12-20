@@ -16,6 +16,7 @@ mod markdown;
 mod startup;
 mod textio;
 mod theme;
+mod updates;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
