@@ -54,6 +54,12 @@ Sign-in reuses what you already have, in this order: the `COPILOT_GITHUB_TOKEN`,
 in Windows Credential Manager. Tokens are only held in memory. Set `NOTEVIBE_MODEL` to choose a
 model.
 
+In **File menu → Settings → AI**, enable **Allow AI internet search** to let Copilot
+search the web and read web pages when helpful. It is off by default, remembered across
+restarts, and applies to new AI requests. Search queries may include text from your note.
+Only web search and page reading are enabled; AI file access and shell commands remain
+disabled. Opening Settings or changing this option does not start Copilot.
+
 ## Keyboard
 
 | Keys | Action |

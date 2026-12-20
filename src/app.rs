@@ -200,6 +200,7 @@ pub struct NoteVibe {
     workflow: Workflow,
     design_style: DesignStyle,
     autosave: AutosaveSettings,
+    ai_internet_search: bool,
     autosave_due: Instant,
     settings_open: bool,
     appearance_anchor: Rect,
@@ -271,6 +272,7 @@ impl NoteVibe {
                 ..session.autosave
             },
             autosave_due: Instant::now() + Duration::from_secs(u64::from(session.autosave.seconds.max(1))),
+            ai_internet_search: session.ai_internet_search,
             settings_open: false,
             appearance_anchor: Rect::NOTHING,
             file_open: false,
@@ -1336,7 +1338,7 @@ impl NoteVibe {
         if !self.settings_open {
             return;
         }
-        let previous = (self.workflow, self.design_style, self.autosave);
+        let previous = (self.workflow, self.design_style, self.autosave, self.ai_internet_search);
         let mut open = true;
         let mut close = false;
         egui::Window::new("Settings")
@@ -1384,6 +1386,10 @@ impl NoteVibe {
                 });
                 ui.small("Saves changed files automatically. Untitled notes keep recovery backups.");
                 ui.separator();
+                ui.label("AI");
+                ui.checkbox(&mut self.ai_internet_search, "Allow AI internet search");
+                ui.small("Lets Copilot search the web and read web pages for new requests. Search queries may include text from your note. Off by default.");
+                ui.separator();
                 ui.label("Default app");
                 ui.small("Use NoteVibe for .txt and .md files. Confirm each extension in Windows Settings.");
                 if ui.button("Choose defaults in Windows").clicked() {
@@ -1405,7 +1411,7 @@ impl NoteVibe {
                 close = ui.button("Done").clicked();
             });
         self.settings_open = open && !close;
-        if previous != (self.workflow, self.design_style, self.autosave) {
+        if previous != (self.workflow, self.design_style, self.autosave, self.ai_internet_search) {
             if previous.1 != self.design_style {
                 theme::install(ctx, self.appearance, self.design_style);
             }
@@ -2069,6 +2075,7 @@ impl NoteVibe {
                 id,
                 prompt,
                 original: original.clone(),
+                internet_search: self.ai_internet_search,
             })
         });
         if sent {
@@ -2254,6 +2261,7 @@ impl NoteVibe {
             workflow: self.workflow,
             design_style: self.design_style,
             autosave: self.autosave,
+            ai_internet_search: self.ai_internet_search,
             tabs,
         };
         if let Err(e) = doc::save_session(&session) {
@@ -2586,6 +2594,36 @@ mod tests {
     }
 
     #[test]
+    fn internet_search_setting_is_opt_in_and_does_not_start_ai() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.settings_open = true;
+        app.tabs[0].text = "Keep my draft".into();
+        assert!(!app.ai_internet_search);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        run_frame(&ctx, &mut app, &mut frame, vec![
+            egui::Event::PointerMoved(pos2(240.0, 300.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -1000.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Allow AI internet search"));
+        assert!(app.ai_internet_search);
+        assert!(app.persist_due.is_some());
+        assert_eq!(app.tabs[0].text, "Keep my draft");
+        assert!(app.ai.is_none());
+        assert!(matches!(app.ai_state, AiState::Off));
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Allow AI internet search"));
+        assert!(!app.ai_internet_search);
+    }
+
+    #[test]
     fn autosave_settings_and_about_link_are_shown_and_remembered() {
         let (ctx, mut app, mut frame) = headless_app();
         app.settings_open = true;
@@ -2608,7 +2646,10 @@ mod tests {
         let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
         label_center(&output, &format!("About NoteVibe {}", env!("NOTEVIBE_BUILD_VERSION")));
         let settings = AutosaveSettings { enabled: false, seconds: 23 };
-        let session: Session = serde_json::from_value(serde_json::json!({ "autosave": settings })).unwrap();
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "autosave": settings,
+            "ai_internet_search": true,
+        })).unwrap();
         let restored = NoteVibe::new(
             &eframe::CreationContext::_new_kittest(ctx),
             LaunchOptions {
@@ -2621,6 +2662,7 @@ mod tests {
             session,
         );
         assert_eq!(restored.autosave, settings);
+        assert!(restored.ai_internet_search);
     }
 
     #[test]
