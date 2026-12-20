@@ -2,10 +2,10 @@
 
 Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
 
-- **Starts instantly.** It opens on an empty page. The startup tab strip shows only the empty
-  tab, the name of the tab you used last, and a "↺ N more" button that brings back the rest of
-  your previous tabs. Tab text is read only when you open the tab. The last tab is read in the
-  background after the first frame, so opening it is instant.
+- **Starts instantly.** It opens on an empty page. The active note's title is a dropdown,
+  grouping **Open notes** separately from unopened notes in the **Previous session**.
+  Browsing the list does not read their text. The last-used note is read in the background
+  after the first frame; other previous notes load only when selected.
 - **Plain text first, Markdown when you write it.** NoteVibe switches a tab to Markdown after you
   type markers (`# `, `- `, `1. `, `> `, ` ``` `, `**bold**`, `[x]`) on two different lines.
   Styling is applied in place: headings get larger, `#`, `-` and `**` stay visible but dimmed, and
@@ -15,14 +15,17 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   Ask…**. The answer streams into a review card: **Accept** (Ctrl+Enter), **Copy** or **Reject**
   (Esc). An accepted change is undone in one step with Ctrl+Z.
 - **Two workflows, three styles.** Open **File menu → Settings** to choose **Writing Sheet**
-  (a centered writing column with a notes chooser) or **Revision Bench** (tabs and an
+  (a centered, unboxed writing column) or **Revision Bench** (a wider editor and an
   on-demand, resizable AI review pane beside the original text). Choose **Swiss**
   (precise lines and red accents), **Paper** (ivory, serif document text and amber),
   or **Nordic** (soft surfaces and sage). Revision Bench + Paper is the default.
   Workflow and style are remembered independently of light/dark appearance.
   Changing them does not load Copilot or change your notes.
-- **Close a writing sheet directly.** Writing Sheet has a close-note **X** beside the
-  title, highlighted on hover. It uses the same save/discard/cancel prompt as Ctrl+W.
+- **One compact, branded header.** The logo and **NoteVibe** name stay visible beside the
+  active-note dropdown. **+ New** creates a note (shown as **+** in a narrow window).
+  The **…** menu contains **Save as** and **Close note**, using the same
+  save/discard/cancel prompt as Ctrl+W. There is no second title row or ambiguous note count.
+  Both workflows share this header; Escape or a click outside dismisses its menus.
 - **A quiet ink companion.** A larger ink-drop icon overlaps the editor/status-bar seam
   after half a second, with text clearance and a separate click target.
   Once you start editing, and at least one more second has passed, it wakes into a little
@@ -32,7 +35,7 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
 - **Quiet, modern chrome.** System-font controls and native, code-drawn surfaces. Paper's
   document serif fonts are loaded after the first frame. The sun/moon
   button at the top right switches directly between light and dark appearance; the choice is remembered.
-  The hamburger menu at the top left provides **New / Open / Save / Save as / Close tab / Settings**.
+  The hamburger menu at the top left provides **New / Open / Save / Save as / Close note / Settings**.
 - **One compact command hub.** Click the **ink companion** at the bottom right (or press Ctrl+K) for an
   **Ask AI** field and selection actions. Without a selection,
   Ask uses the whole note, or creates new text in an empty note. Responses are reviewed before
@@ -61,12 +64,12 @@ disabled. Opening Settings or changing this option does not start Copilot.
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+T / Ctrl+N | New tab |
+| Ctrl+T / Ctrl+N | New note |
 | Ctrl+O | Open (or drop files on the window) |
 | Ctrl+S / Ctrl+Shift+S | Save / Save as |
-| Ctrl+W | Close tab |
-| Ctrl+Shift+T | Restore all previous tabs |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+W | Close note |
+| Ctrl+Shift+T | Restore all previous notes |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous note |
 | Ctrl+Shift+M | Toggle Markdown styling |
 | Ctrl+K | Open / close AI commands |
 | Ctrl+Enter / Esc | Accept / reject an AI suggestion |
