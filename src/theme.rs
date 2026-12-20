@@ -172,7 +172,7 @@ impl Palette {
 }
 
 pub fn design_style(ctx: &egui::Context) -> DesignStyle {
-    ctx.data(|data| data.get_temp(egui::Id::new("nv-design-style")).unwrap_or_default())
+    ctx.data(|data| data.get_temp(egui::Id::unique("nv-design-style")).unwrap_or_default())
 }
 
 pub fn palette(ctx: &egui::Context) -> Palette {
@@ -214,7 +214,7 @@ pub fn install_startup(ctx: &egui::Context, appearance: Appearance, design: Desi
 }
 
 fn install_style(ctx: &egui::Context, appearance: Appearance, design: DesignStyle) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new("nv-design-style"), design));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("nv-design-style"), design));
     ctx.style_mut_of(egui::Theme::Light, |style| apply_style(style, design));
     ctx.style_mut_of(egui::Theme::Dark, |style| apply_style(style, design));
     appearance.apply(ctx);

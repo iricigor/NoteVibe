@@ -2521,6 +2521,20 @@ mod tests {
         run_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Text("Not a note edit".into())]);
         assert_eq!(app.tabs[0].text, "Keep my draft");
         assert!(app.ai.is_none());
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Paper"));
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Nordic"));
+        assert_eq!(app.design_style, DesignStyle::Nordic);
+        assert_eq!(theme::design_style(&ctx), DesignStyle::Nordic);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Revision Bench"));
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Writing Sheet"));
+        assert_eq!(app.workflow, Workflow::WritingSheet);
+        assert!(app.persist_due.is_some());
+        assert_eq!(app.tabs[0].text, "Keep my draft");
+        assert!(app.ai.is_none());
         run_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Key {
             key: Key::Escape,
             physical_key: None,
