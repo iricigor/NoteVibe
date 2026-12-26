@@ -16,7 +16,7 @@ ico = "0.5"
 # on the first AI action. `bundled-cli` is off so the exe stays small; CI ships the
 # runtime library folder next to notevibe.exe instead.
 copilot-sdk = { version = "=2.0.16", default-features = false, features = ["in-process"] }
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "clipboard"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "clipboard", "links"] }
 egui_system_font_provider = "0.38.1"
 memmap2 = "0.9"
 rfd = { version = "0.18", default-features = false }
