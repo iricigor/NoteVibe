@@ -107,6 +107,11 @@ pub const BODY_LINE: f32 = 24.0;
 static BOLD: LazyLock<FontFamily> = LazyLock::new(theme::document_bold);
 static ITALIC: LazyLock<FontFamily> = LazyLock::new(theme::document_italic);
 
+/// Code is slightly smaller than body text, except in Mono where every column must line up.
+pub fn code_size(design: theme::DesignStyle) -> f32 {
+    if design == theme::DesignStyle::Mono { BODY_SIZE } else { BODY_SIZE - 1.0 }
+}
+
 fn heading_metrics(level: u8) -> (f32, f32) {
     match level {
         1 => (28.0, 42.0),
@@ -116,9 +121,9 @@ fn heading_metrics(level: u8) -> (f32, f32) {
     }
 }
 
-fn text_format(span: Span, highlighted: bool, colors: theme::Palette) -> TextFormat {
+fn text_format(span: Span, highlighted: bool, colors: theme::Palette, code_size: f32) -> TextFormat {
     let body = FontId::new(BODY_SIZE, theme::document());
-    let mono = FontId::monospace(BODY_SIZE - 1.0);
+    let mono = FontId::monospace(code_size);
     let (font_id, color, line_height) = match span {
         Span::Body | Span::Link => (body, colors.ink, BODY_LINE),
         Span::Dim => (body, colors.faint, BODY_LINE),
@@ -166,6 +171,7 @@ pub fn layout_job(
     wrap_width: f32,
     highlight: Option<&Range<usize>>,
     colors: theme::Palette,
+    code_size: f32,
 ) -> LayoutJob {
     let mut job = LayoutJob {
         wrap: TextWrapping::wrap_at_width(wrap_width),
@@ -174,17 +180,17 @@ pub fn layout_job(
     };
     let highlight = highlight.map(|chars| textio::byte_range(text, chars));
     if markdown {
-        emit(&mut job, text, &spans(text), highlight.as_ref(), colors);
+        emit(&mut job, text, &spans(text), highlight.as_ref(), colors, code_size);
     } else {
-        emit(&mut job, text, &[(0..text.len(), Span::Body)], highlight.as_ref(), colors);
+        emit(&mut job, text, &[(0..text.len(), Span::Body)], highlight.as_ref(), colors, code_size);
     }
     if job.sections.is_empty() {
-        job.append("", 0.0, text_format(Span::Body, false, colors));
+        job.append("", 0.0, text_format(Span::Body, false, colors, code_size));
     }
     job
 }
 
-fn emit(job: &mut LayoutJob, text: &str, spans: &[(Range<usize>, Span)], highlight: Option<&Range<usize>>, colors: theme::Palette) {
+fn emit(job: &mut LayoutJob, text: &str, spans: &[(Range<usize>, Span)], highlight: Option<&Range<usize>>, colors: theme::Palette, code_size: f32) {
     for (range, span) in spans {
         let mut start = range.start;
         let end = range.end.min(text.len());
@@ -198,13 +204,13 @@ fn emit(job: &mut LayoutJob, text: &str, spans: &[(Range<usize>, Span)], highlig
             let from = h.start.max(start);
             let to = h.end.min(end);
             if start < from {
-                job.append(&text[start..from], 0.0, text_format(*span, false, colors));
+                job.append(&text[start..from], 0.0, text_format(*span, false, colors, code_size));
             }
-            job.append(&text[from..to], 0.0, text_format(*span, true, colors));
+            job.append(&text[from..to], 0.0, text_format(*span, true, colors, code_size));
             start = to;
         }
         if start < end {
-            job.append(&text[start..end], 0.0, text_format(*span, false, colors));
+            job.append(&text[start..end], 0.0, text_format(*span, false, colors, code_size));
         }
     }
 }
@@ -397,10 +403,10 @@ mod tests {
     #[test]
     fn highlight_splits_sections() {
         let colors = theme::Palette::new(false, theme::DesignStyle::Swiss);
-        let job = layout_job("hello world", false, 100.0, Some(&(6..11)), colors);
+        let job = layout_job("hello world", false, 100.0, Some(&(6..11)), colors, BODY_SIZE);
         assert_eq!(job.sections.len(), 2);
         assert_eq!(job.sections[1].format.background, colors.selection);
-        let empty = layout_job("", true, 100.0, None, colors);
+        let empty = layout_job("", true, 100.0, None, colors, BODY_SIZE);
         assert_eq!(empty.sections.len(), 1);
     }
 
@@ -408,7 +414,7 @@ mod tests {
     fn dark_layout_styles_every_span_without_changing_text() {
         let text = "# Title\n**bold** and `code`\n> quote\n[link](url)";
         let colors = theme::Palette::new(true, theme::DesignStyle::Swiss);
-        let job = layout_job(text, true, 400.0, Some(&(2..7)), colors);
+        let job = layout_job(text, true, 400.0, Some(&(2..7)), colors, BODY_SIZE);
         assert_eq!(job.text, text);
         assert!(job.sections.iter().any(|s| s.format.background == colors.selection));
         assert!(job.sections.iter().any(|s| s.format.background == colors.code_bg));

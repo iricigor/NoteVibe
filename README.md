@@ -14,13 +14,15 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
 - **Copilot on any selection.** Select text to get **Rewrite · Formal · Shorter · Translate ·
   Ask…**. The answer streams into a review card: **Accept** (Ctrl+Enter), **Copy** or **Reject**
   (Esc). An accepted change is undone in one step with Ctrl+Z.
-- **Two workflows, three styles.** Open **File menu → Settings** to choose **Writing Sheet**
+- **Two workflows, four styles.** Open **File menu → Settings** to choose **Writing Sheet**
   (a centered, unboxed writing column) or **Revision Bench** (a wider editor and an
   on-demand, resizable AI review pane beside the original text). Choose **Swiss**
   (precise lines and red accents), **Paper** (ivory, serif document text and amber),
-  or **Nordic** (soft surfaces and sage). Revision Bench + Paper is the default.
+  **Nordic** (soft surfaces and sage), or **Mono** (fixed-width document text, cool
+  surfaces and blue). Revision Bench + Paper is the default.
   Workflow and style are remembered independently of light/dark appearance.
   Changing them does not load Copilot or change your notes.
+  Close Settings with **Done**, Escape or a click outside the window.
 - **One compact, branded header.** The logo and **NoteVibe** name stay visible beside the
   active-note dropdown. **+ New** creates a note (shown as **+** in a narrow window).
   The **…** menu contains **Save as** and **Close note**, using the same
@@ -33,7 +35,7 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   animation. Windows' animation-effects setting is respected; Copilot itself still loads
   only when you submit an AI action.
 - **Quiet, modern chrome.** System-font controls and native, code-drawn surfaces. Paper's
-  document serif fonts are loaded after the first frame. The sun/moon
+  serif and Mono's fixed-width document fonts are loaded after the first frame. The sun/moon
   button at the top right switches directly between light and dark appearance; the choice is remembered.
   The hamburger menu at the top left provides **New / Open / Save / Save as / Close note / Settings**.
 - **One compact command hub.** Click the **ink companion** at the bottom right (or press Ctrl+K) for an
