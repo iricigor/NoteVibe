@@ -355,7 +355,7 @@ mod tests {
             maximized: false,
             appearance: Appearance::Dark,
             workflow: Workflow::WritingSheet,
-            design_style: DesignStyle::Nordic,
+            design_style: DesignStyle::Mono,
             autosave: AutosaveSettings { enabled: false, seconds: 17 },
             ai_internet_search: true,
             tabs: vec![TabMeta {

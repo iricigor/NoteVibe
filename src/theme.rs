@@ -1,4 +1,4 @@
-//! Swiss, Paper and Nordic styles, with memory-mapped Windows fonts and no image assets.
+//! Swiss, Paper, Nordic and Mono styles, with memory-mapped Windows fonts and no image assets.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,14 +18,18 @@ pub enum DesignStyle {
     #[default]
     Paper,
     Nordic,
+    Mono,
 }
 
 impl DesignStyle {
+    pub const ALL: [Self; 4] = [Self::Swiss, Self::Paper, Self::Nordic, Self::Mono];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Swiss => "Swiss",
             Self::Paper => "Paper",
             Self::Nordic => "Nordic",
+            Self::Mono => "Mono",
         }
     }
 
@@ -34,6 +38,7 @@ impl DesignStyle {
             Self::Swiss => 2,
             Self::Paper => 4,
             Self::Nordic => 8,
+            Self::Mono => 3,
         })
     }
 }
@@ -166,6 +171,36 @@ impl Palette {
                 hover: Color32::from_rgb(0x32, 0x43, 0x36),
                 selection: Color32::from_rgb(0x3C, 0x56, 0x40),
                 code_bg: Color32::from_rgb(0x25, 0x30, 0x29),
+            },
+            (DesignStyle::Mono, false) => Self {
+                background: Color32::from_rgb(0xFA, 0xFB, 0xFC),
+                title: Color32::from_rgb(0xEE, 0xF1, 0xF5),
+                review: Color32::from_rgb(0xF0, 0xF3, 0xF7),
+                accent: Color32::from_rgb(0x2F, 0x67, 0xA8),
+                ink: Color32::from_rgb(0x1F, 0x27, 0x33),
+                soft: Color32::from_rgb(0x4B, 0x58, 0x69),
+                muted: Color32::from_rgb(0x5D, 0x69, 0x79),
+                faint: Color32::from_rgb(0x5F, 0x6B, 0x7A),
+                quote: Color32::from_rgb(0x4B, 0x58, 0x69),
+                hairline: Color32::from_rgb(0xD0, 0xD7, 0xE0),
+                hover: Color32::from_rgb(0xDF, 0xE6, 0xEF),
+                selection: Color32::from_rgb(0xC9, 0xDD, 0xF5),
+                code_bg: Color32::from_rgb(0xEC, 0xF0, 0xF5),
+            },
+            (DesignStyle::Mono, true) => Self {
+                background: Color32::from_rgb(0x16, 0x1B, 0x22),
+                title: Color32::from_rgb(0x1E, 0x25, 0x2E),
+                review: Color32::from_rgb(0x20, 0x28, 0x32),
+                accent: Color32::from_rgb(0x7F, 0xB2, 0xE8),
+                ink: Color32::from_rgb(0xE4, 0xEA, 0xF1),
+                soft: Color32::from_rgb(0xBC, 0xC7, 0xD4),
+                muted: Color32::from_rgb(0xA0, 0xAE, 0xBE),
+                faint: Color32::from_rgb(0x93, 0xA1, 0xB2),
+                quote: Color32::from_rgb(0xBC, 0xC7, 0xD4),
+                hairline: Color32::from_rgb(0x34, 0x3F, 0x4C),
+                hover: Color32::from_rgb(0x2B, 0x36, 0x43),
+                selection: Color32::from_rgb(0x2B, 0x4A, 0x6B),
+                code_bg: Color32::from_rgb(0x20, 0x28, 0x32),
             },
         }
     }
@@ -304,15 +339,21 @@ pub fn font_definitions(design: DesignStyle) -> FontDefinitions {
             defs.font_data.insert(key.to_owned(), Arc::new(data));
         }
     }
-    if design == DesignStyle::Paper {
-        for (key, files) in [
-            ("serif", &["georgia.ttf", "times.ttf"][..]),
-            ("serif-bold", &["georgiab.ttf", "timesbd.ttf"][..]),
-            ("serif-italic", &["georgiai.ttf", "timesi.ttf"][..]),
-        ] {
-            if let Some(data) = map_font(&dir, files) {
-                defs.font_data.insert(key.to_owned(), Arc::new(data));
-            }
+    let document_faces: &[(&str, &[&str])] = match design {
+        DesignStyle::Paper => &[
+            ("serif", &["georgia.ttf", "times.ttf"]),
+            ("serif-bold", &["georgiab.ttf", "timesbd.ttf"]),
+            ("serif-italic", &["georgiai.ttf", "timesi.ttf"]),
+        ],
+        DesignStyle::Mono => &[
+            ("mono-bold", &["consolab.ttf", "courbd.ttf"]),
+            ("mono-italic", &["consolai.ttf", "couri.ttf"]),
+        ],
+        DesignStyle::Swiss | DesignStyle::Nordic => &[],
+    };
+    for (key, files) in document_faces {
+        if let Some(data) = map_font(&dir, files) {
+            defs.font_data.insert((*key).to_owned(), Arc::new(data));
         }
     }
     let chain = |preferred: &[&str]| -> Vec<String> {
@@ -324,15 +365,20 @@ pub fn font_definitions(design: DesignStyle) -> FontDefinitions {
         }
         names
     };
+    let [document_chain, document_bold_chain, document_italic_chain] = if design == DesignStyle::Mono {
+        [chain(&["mono"]), chain(&["mono-bold", "mono"]), chain(&["mono-italic", "mono"])]
+    } else {
+        [chain(&["serif"]), chain(&["serif-bold", "bold"]), chain(&["serif-italic", "italic"])]
+    };
     let families = [
         (FontFamily::Proportional, chain(&["regular"])),
         (FontFamily::Monospace, chain(&["mono"])),
         (semibold(), chain(&["semibold", "bold"])),
         (bold(), chain(&["bold"])),
         (italic(), chain(&["italic"])),
-        (document(), chain(&["serif"])),
-        (document_bold(), chain(&["serif-bold", "bold"])),
-        (document_italic(), chain(&["serif-italic", "italic"])),
+        (document(), document_chain),
+        (document_bold(), document_bold_chain),
+        (document_italic(), document_italic_chain),
     ];
     defs.families.extend(families);
     defs

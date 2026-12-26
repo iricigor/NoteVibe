@@ -373,7 +373,7 @@ impl NoteVibe {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
-        if self.design_style == DesignStyle::Paper {
+        if matches!(self.design_style, DesignStyle::Paper | DesignStyle::Mono) {
             ctx.set_fonts(theme::font_definitions(self.design_style));
         }
         // Deferred until after the first frame: system font fallback (CJK, emoji, …) and
@@ -1458,7 +1458,9 @@ impl NoteVibe {
         let previous = (self.workflow, self.design_style, self.autosave, self.ai_internet_search);
         let mut open = true;
         let mut close = false;
-        egui::Window::new("Settings")
+        // An open dropdown can extend past the window; that click only dismisses the dropdown.
+        let dropdown_open = egui::Popup::is_any_open(ctx);
+        let window = egui::Window::new("Settings")
             .id(Id::unique("nv-settings"))
             .open(&mut open)
             .collapsible(false)
@@ -1484,7 +1486,7 @@ impl NoteVibe {
                 egui::ComboBox::from_id_salt("nv-design")
                     .selected_text(self.design_style.label())
                     .show_ui(ui, |ui| {
-                        for design in [DesignStyle::Swiss, DesignStyle::Paper, DesignStyle::Nordic] {
+                        for design in DesignStyle::ALL {
                             ui.selectable_value(&mut self.design_style, design, design.label());
                         }
                     });
@@ -1492,6 +1494,7 @@ impl NoteVibe {
                     DesignStyle::Swiss => "Precise lines, system sans-serif text and a red accent.",
                     DesignStyle::Paper => "Warm paper surfaces, serif document text and an amber accent.",
                     DesignStyle::Nordic => "Soft surfaces, system sans-serif text and a sage accent.",
+                    DesignStyle::Mono => "Cool surfaces, fixed-width document text and a blue accent.",
                 });
                 ui.separator();
                 ui.checkbox(&mut self.autosave.enabled, "Autosave");
@@ -1532,7 +1535,10 @@ impl NoteVibe {
                 ui.small("Changes are remembered. AI still starts only when you submit an action.");
                 close = ui.button("Done").clicked();
             });
-        self.settings_open = open && !close;
+        let outside = !dropdown_open
+            && self.edge.is_none()
+            && window.is_some_and(|window| clicked_outside(ctx, window.response.rect, Rect::NOTHING));
+        self.settings_open = open && !close && !outside;
         if previous != (self.workflow, self.design_style, self.autosave, self.ai_internet_search) {
             if previous.1 != self.design_style {
                 theme::install(ctx, self.appearance, self.design_style);
@@ -1707,6 +1713,7 @@ impl NoteVibe {
     fn editor(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let colors = theme::palette(&ctx);
+        let code_size = markdown::code_size(self.design_style);
         self.ensure_loaded(self.active);
         self.ai_undo_shortcut(&ctx);
 
@@ -1750,7 +1757,7 @@ impl NoteVibe {
                 let tab = &mut self.tabs[self.active];
                 let is_markdown = tab.meta.mode == Mode::Markdown;
                 let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
-                    let job = markdown::layout_job(buffer.as_str(), is_markdown, wrap_width, highlight.as_ref(), colors);
+                    let job = markdown::layout_job(buffer.as_str(), is_markdown, wrap_width, highlight.as_ref(), colors, code_size);
                     ui.fonts_mut(|fonts| fonts.layout_job(job))
                 };
                 let scroll = egui::ScrollArea::vertical()
@@ -2692,7 +2699,7 @@ mod tests {
     #[test]
     fn both_workflows_in_all_styles_start_ready_without_ai() {
         for workflow in [Workflow::WritingSheet, Workflow::RevisionBench] {
-            for design in [DesignStyle::Swiss, DesignStyle::Paper, DesignStyle::Nordic] {
+            for design in DesignStyle::ALL {
                 let (ctx, mut app, mut frame) = headless_app();
                 app.workflow = workflow;
                 app.design_style = design;
@@ -2745,6 +2752,55 @@ mod tests {
         }]);
         assert!(!app.settings_open);
         assert!(ctx.memory(|m| m.has_focus(editor_id(app.tabs[0].meta.id))));
+    }
+
+    #[test]
+    fn clicking_outside_settings_closes_them_but_dropdown_clicks_do_not() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.tabs[0].text = "Keep my draft".into();
+        app.settings_open = true;
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Style"));
+        assert!(app.settings_open);
+
+        let outside = pos2(450.0, 320.0);
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Paper"));
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(egui::Popup::is_any_open(&ctx));
+        click(&ctx, &mut app, &mut frame, outside);
+        assert!(app.settings_open);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(!egui::Popup::is_any_open(&ctx));
+
+        click(&ctx, &mut app, &mut frame, outside);
+        assert!(!app.settings_open);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(ctx.memory(|m| m.has_focus(editor_id(app.tabs[0].meta.id))));
+        assert_eq!(app.tabs[0].text, "Keep my draft");
+    }
+
+    #[test]
+    fn mono_style_gives_every_character_the_same_width() {
+        let text = "iiii WWWW **bold** *ital* `code`";
+        let advances = |design| {
+            let (ctx, _app, _frame) = headless_app();
+            theme::install(&ctx, Appearance::Light, design);
+            let mut advances = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let colors = theme::palette(ui.ctx());
+                let job = markdown::layout_job(text, true, 2000.0, None, colors, markdown::code_size(design));
+                let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+                advances = galley.rows[0].glyphs.iter().map(|glyph| glyph.advance_width).collect();
+            });
+            output.textures_delta.clear();
+            advances
+        };
+        let uniform = |widths: &[f32]| widths.iter().all(|w| (w - widths[0]).abs() < 0.01);
+        let mono = advances(DesignStyle::Mono);
+        assert_eq!(mono.len(), text.chars().count());
+        assert!(uniform(&mono), "{mono:?}");
+        assert!(!uniform(&advances(DesignStyle::Swiss)));
     }
 
     #[test]
