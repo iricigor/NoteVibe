@@ -1417,7 +1417,7 @@ impl NoteVibe {
     fn show_updates(&mut self, ctx: &egui::Context) {
         if !self.updates_open { return; }
         let mut open = true;
-        egui::Window::new("NoteVibe updates")
+        let window = egui::Window::new("NoteVibe updates")
             .id(Id::unique("nv-updates"))
             .open(&mut open)
             .collapsible(false)
@@ -1448,7 +1448,12 @@ impl NoteVibe {
                     self.begin_update(ctx, None);
                 }
             });
-        self.updates_open = open;
+        let outside = self.edge.is_none()
+            && window.is_some_and(|window| clicked_outside(ctx, window.response.rect, Rect::NOTHING));
+        self.updates_open = open && !outside;
+        if !self.updates_open {
+            self.focus_editor = true;
+        }
     }
 
     fn show_settings(&mut self, ctx: &egui::Context) {
@@ -2851,6 +2856,58 @@ mod tests {
         app.poll_updates();
         assert!(app.update_message.contains("worker stopped"));
         assert!(app.update_worker.is_none());
+    }
+
+    #[test]
+    fn clicking_outside_updates_closes_them_without_stopping_the_check() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.tabs[0].text = "Keep my draft".into();
+        app.updates_open = true;
+        let (sender, receiver) = mpsc::channel();
+        app.update_worker = Some(receiver);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "NoteVibe updates"));
+        assert!(app.updates_open);
+
+        click(&ctx, &mut app, &mut frame, pos2(450.0, 260.0));
+        assert!(!app.updates_open);
+        assert!(app.update_worker.is_some());
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(ctx.memory(|m| m.has_focus(editor_id(app.tabs[0].meta.id))));
+        assert_eq!(app.tabs[0].text, "Keep my draft");
+
+        sender.send(updates::Event::Checked(Ok(None))).unwrap();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(app.update_worker.is_none());
+        assert_eq!(app.update_message, "You are up to date.");
+        assert!(!app.updates_open);
+    }
+
+    #[test]
+    fn clicking_releases_in_updates_requests_the_browser_without_closing_the_window() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.updates_open = true;
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let pos = label_center(&output, "GitHub releases");
+        for pressed in [true, false] {
+            let output = run_frame(&ctx, &mut app, &mut frame, vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            if !pressed {
+                assert!(output.platform_output.commands.iter().any(|command| {
+                    matches!(command, egui::OutputCommand::OpenUrl(url) if url.url == updates::RELEASES_URL)
+                }));
+            }
+            assert!(app.updates_open);
+        }
     }
 
     #[test]
