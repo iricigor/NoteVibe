@@ -2198,7 +2198,6 @@ impl NoteVibe {
                     output.state.clone().store(&ctx, id);
                     output.cursor_range = Some(range);
                 }
-                output.response.context_menu(|ui| self.edit_menu(ui));
                 if self.show_line_numbers {
                     draw_line_numbers(
                         &ui.painter().with_clip_rect(scroll.inner_rect.intersect(ui.clip_rect())),
@@ -2207,7 +2206,6 @@ impl NoteVibe {
                     );
                 }
                 changed = output.response.changed();
-                focused = output.response.has_focus();
                 cursor = output.cursor_range;
                 if !changed && let Some(cursor) = cursor {
                     let revealed = tab.folds.reveal(&headings, cursor.primary.index.0)
@@ -2216,6 +2214,8 @@ impl NoteVibe {
                         ctx.request_repaint();
                     }
                 }
+                output.response.context_menu(|ui| self.edit_menu(ui));
+                focused = output.response.has_focus();
                 let origin = output.galley_pos - vec2(output.galley.rect.left(), 0.0);
                 view = Some(EditorView {
                     galley: output.galley,
