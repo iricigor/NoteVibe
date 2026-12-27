@@ -1727,6 +1727,20 @@ impl NoteVibe {
         let locked = self.op.as_ref().is_some_and(|op| op.tab_id == tab_id)
             || self.settings_open || self.notes_open || self.more_open;
         let highlight = self.highlight_for(tab_id);
+        let editing = ctx.memory(|m| m.has_focus(id)) && ctx.input(|input| {
+            input.events.iter().any(|event| match event {
+                egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut
+                | egui::Event::Ime(_) => true,
+                egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                    matches!(key, Key::Backspace | Key::Delete | Key::Enter | Key::Tab)
+                        || (modifiers.command && matches!(key, Key::Z | Key::Y))
+                }
+                _ => false,
+            })
+        });
+        if highlight.is_some() || (!locked && editing) {
+            self.tabs[self.active].folds.clear();
+        }
         if !locked
             && !self.hub_open
             && !self.file_open
@@ -1761,9 +1775,12 @@ impl NoteVibe {
                 let min_height = (panel.height() - 64.0).max(80.0);
                 let tab = &mut self.tabs[self.active];
                 let is_markdown = tab.meta.mode == Mode::Markdown;
+                let headings = if is_markdown { markdown::headings(&tab.text) } else { Vec::new() };
+                let hidden = tab.folds.hidden_ranges(&headings);
                 let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
                     let job = markdown::layout_job(buffer.as_str(), is_markdown, wrap_width, highlight.as_ref(), colors, code_size);
-                    ui.fonts_mut(|fonts| fonts.layout_job(job))
+                    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+                    markdown::fold_galley(galley, &hidden)
                 };
                 let scroll = egui::ScrollArea::vertical()
                     .id_salt(("nv-scroll", tab_id))
@@ -1772,7 +1789,7 @@ impl NoteVibe {
                         ui.add_space(22.0);
                         let row = ui.horizontal(|ui| {
                             ui.add_space(margin);
-                            egui::TextEdit::multiline(&mut tab.text)
+                            let mut output = egui::TextEdit::multiline(&mut tab.text)
                                 .id(id)
                                 .frame(Frame::NONE)
                                 .desired_width(column)
@@ -1780,7 +1797,49 @@ impl NoteVibe {
                                 .lock_focus(true)
                                 .interactive(!locked)
                                 .layouter(&mut layouter)
-                                .show(ui)
+                                .show(ui);
+                            if !output.response.changed() {
+                                for heading in &headings {
+                                    if heading.body.is_empty()
+                                        || hidden.iter().any(|range| range.contains(&heading.start))
+                                    {
+                                        continue;
+                                    }
+                                    let caret = output.galley.pos_from_cursor(CCursor::new(heading.start));
+                                    let center = output.galley_pos + vec2(-14.0, caret.center().y);
+                                    let rect = Rect::from_center_size(center, vec2(20.0, caret.height()));
+                                    if !ui.clip_rect().intersects(rect) {
+                                        continue;
+                                    }
+                                    let collapsed = tab.folds.is_collapsed(heading);
+                                    let response = ui.interact(
+                                        rect, id.with(("fold", heading.start)),
+                                        if locked { Sense::hover() } else { Sense::click() },
+                                    );
+                                    let color = if response.hovered() { colors.accent } else { colors.faint };
+                                    let points = if collapsed {
+                                        vec![center + vec2(-3.0, -5.0), center + vec2(3.0, 0.0), center + vec2(-3.0, 5.0)]
+                                    } else {
+                                        vec![center + vec2(-5.0, -3.0), center + vec2(0.0, 3.0), center + vec2(5.0, -3.0)]
+                                    };
+                                    ui.painter().add(egui::Shape::line(points, Stroke::new(1.5, color)));
+                                    let label = if collapsed { "Expand section" } else { "Collapse section" };
+                                    response.widget_info(|| egui::WidgetInfo::labeled(
+                                        egui::Role::Button, !locked, label,
+                                    ));
+                                    let response = response.on_hover_text(label);
+                                    if !locked && response.clicked() {
+                                        tab.folds.toggle(heading);
+                                        let caret = CCursorRange::one(CCursor::new(heading.body.start.saturating_sub(1)));
+                                        output.state.cursor.set_char_range(Some(caret));
+                                        output.state.clone().store(&ctx, id);
+                                        output.cursor_range = Some(caret);
+                                        ctx.memory_mut(|m| m.request_focus(id));
+                                        ctx.request_repaint();
+                                    }
+                                }
+                            }
+                            output
                         });
                         ui.add_space(40.0);
                         row.inner
@@ -1789,6 +1848,13 @@ impl NoteVibe {
                 changed = output.response.changed();
                 focused = output.response.has_focus();
                 cursor = output.cursor_range;
+                if !changed && let Some(cursor) = cursor {
+                    let revealed = tab.folds.reveal(&headings, cursor.primary.index.0)
+                        | tab.folds.reveal(&headings, cursor.secondary.index.0);
+                    if revealed {
+                        ctx.request_repaint();
+                    }
+                }
                 let origin = output.galley_pos - vec2(output.galley.rect.left(), 0.0);
                 view = Some(EditorView {
                     galley: output.galley,
@@ -1813,6 +1879,7 @@ impl NoteVibe {
 
     fn on_edited(&mut self, cursor: Option<CCursorRange>) {
         let tab = &mut self.tabs[self.active];
+        tab.folds.clear();
         tab.rev += 1;
         if tab.meta.mode == Mode::Plain
             && !tab.meta.md_dismissed
@@ -2253,6 +2320,7 @@ impl NoteVibe {
             return;
         };
         let before = tab.text.clone();
+        tab.folds.clear();
         let bytes = textio::byte_range(&tab.text, &range);
         tab.text.replace_range(bytes, &op.text);
         let new_range = range.start..range.start + op.text.chars().count();
@@ -2318,6 +2386,7 @@ impl NoteVibe {
             return;
         }
         tab.text = undo.before;
+        tab.folds.clear();
         tab.rev += 1;
         let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
         let mut undoer = state.undoer();
@@ -2686,6 +2755,105 @@ mod tests {
             ]);
         }
         panic!("Could not scroll to UI label: {label}");
+    }
+
+    #[test]
+    fn heading_arrows_fold_sections_without_changing_text_or_source_coordinates() {
+        for workflow in [Workflow::WritingSheet, Workflow::RevisionBench] {
+            let (ctx, mut app, mut frame) = headless_app();
+            app.workflow = workflow;
+            let original = "## Section\nbody\n### Child\n#### Deep\ntext\n## Peer\npeer\n";
+            app.tabs[0].text = original.into();
+            app.tabs[0].meta.mode = Mode::Markdown;
+            let headings = markdown::headings(original);
+            let editor_shape = |output: &egui::FullOutput| {
+                output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == original => Some(text.clone()),
+                    _ => None,
+                }).expect("editor text")
+            };
+            run_frame(&ctx, &mut app, &mut frame, Vec::new());
+            let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+            let expanded = editor_shape(&output);
+            let caret = expanded.galley.pos_from_cursor(CCursor::new(0));
+            let arrow = expanded.pos + vec2(-14.0, caret.center().y);
+            click(&ctx, &mut app, &mut frame, arrow);
+            assert!(app.tabs[0].folds.is_collapsed(&headings[0]));
+            let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+            let folded = editor_shape(&output);
+            assert!(folded.galley.size().y < expanded.galley.size().y);
+            assert_eq!(folded.galley.end().index.0, original.chars().count());
+            let child_row = folded.galley.layout_from_cursor(CCursor::new(headings[1].start)).row;
+            assert_eq!(folded.galley.rows[child_row].height(), 0.0);
+            assert!(folded.galley.rows[child_row].visuals.mesh.is_empty());
+            let peer = folded.galley.pos_from_cursor(CCursor::new(headings[3].start));
+            assert!((peer.top() - caret.bottom()).abs() < 0.5);
+            assert_eq!(app.tabs[0].text, original);
+            assert_eq!(app.tabs[0].rev, 0);
+            let id = editor_id(app.tabs[0].meta.id);
+            let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
+            state.cursor.set_char_range(Some(cursor_range(&(0..original.chars().count()))));
+            state.store(&ctx, id);
+            let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+            assert_eq!(app.selection.as_ref().unwrap().range, 0..original.chars().count());
+            let _ = ctx.tessellate(output.shapes, output.pixels_per_point);
+            click(&ctx, &mut app, &mut frame, arrow);
+            let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+            assert_eq!(editor_shape(&output).galley.size(), expanded.galley.size());
+            assert!(!app.tabs[0].folds.is_collapsed(&headings[0]));
+        }
+    }
+
+    #[test]
+    fn editing_folded_note_reveals_text_and_keeps_native_undo() {
+        let (ctx, mut app, mut frame) = headless_app();
+        let original = "# Title\nhidden \u{1f30d}\n";
+        app.tabs[0].text = original.into();
+        app.tabs[0].meta.mode = Mode::Markdown;
+        let headings = markdown::headings(original);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let id = editor_id(app.tabs[0].meta.id);
+        app.tabs[0].folds.toggle(&headings[0]);
+        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
+        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(7))));
+        state.store(&ctx, id);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        run_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Text("!".into())]);
+        assert_eq!(app.tabs[0].text, "# Title!\nhidden \u{1f30d}\n");
+        assert!(app.tabs[0].folds.hidden_ranges(&headings).is_empty());
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        run_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Key {
+            key: Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }]);
+        assert_eq!(app.tabs[0].text, original);
+    }
+
+    #[test]
+    fn folding_terminal_section_removes_all_hidden_height_and_preserves_cached_layout() {
+        let (ctx, _app, _frame) = headless_app();
+        let text = "# Title\nlong body that wraps into several rows\n\u{1f30d}\n";
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let colors = theme::palette(ui.ctx());
+            let job = markdown::layout_job(text, true, 120.0, None, colors, markdown::BODY_SIZE);
+            let expanded = ui.fonts_mut(|fonts| fonts.layout_job(job));
+            let mut folds = markdown::Folds::default();
+            let headings = markdown::headings(text);
+            folds.toggle(&headings[0]);
+            let folded = markdown::fold_galley(expanded.clone(), &folds.hidden_ranges(&headings));
+            assert_eq!(folded.text(), text);
+            assert_eq!(folded.rows.len(), expanded.rows.len());
+            assert_eq!(folded.size().y, expanded.rows[0].height());
+            assert!(expanded.size().y > folded.size().y);
+            assert!(folded.rows.iter().skip(1).all(|row| {
+                row.height() == 0.0 && row.visuals.mesh.is_empty()
+            }));
+            assert_eq!(folded.end().index.0, text.chars().count());
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

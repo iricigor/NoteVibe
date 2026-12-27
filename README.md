@@ -11,6 +11,10 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   Styling is applied in place: headings get larger, `#`, `-` and `**` stay visible but dimmed, and
   the text itself never changes. Click the red **Markdown** pill to go back to plain text.
   `.md` files open in Markdown mode.
+  Click the disclosure arrow beside a heading to collapse or expand its section.
+  A collapsed H2 hides its following text and all H3-H6 subsections, stopping at the
+  next H1 or H2. Folding never changes the note's text; typing, pasting, or undoing
+  reveals folded sections before editing. Fold state is kept per open note, not saved.
 - **Copilot on any selection.** Select text to get **Rewrite · Formal · Shorter · Translate ·
   Ask…**. The answer streams into a review card: **Accept** (Ctrl+Enter), **Copy** or **Reject**
   (Esc). An accepted change is undone in one step with Ctrl+Z.
