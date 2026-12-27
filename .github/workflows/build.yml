@@ -52,7 +52,19 @@ jobs:
         run: cargo clippy --locked --release --all-targets -- -D warnings
 
       - name: Build
-        run: cargo build --locked --release
+        shell: pwsh
+        run: |
+          $buildOutput = & cargo build --locked --release --message-format=json,json-render-diagnostics
+          if ($LASTEXITCODE -ne 0) { throw 'Building NoteVibe failed' }
+          $icons = @($buildOutput | ForEach-Object {
+            $message = $_ | ConvertFrom-Json
+            if ($message.reason -eq 'build-script-executed') {
+              $icon = Join-Path $message.out_dir 'notevibe.ico'
+              if (Test-Path $icon) { $icon }
+            }
+          })
+          if ($icons.Count -ne 1) { throw 'Expected exactly one generated NoteVibe icon' }
+          "NOTEVIBE_SETUP_ICON=$($icons[0])" >> $env:GITHUB_ENV
 
       - name: Verify executable icon
         shell: pwsh
@@ -115,6 +127,7 @@ jobs:
         run: |
           $dist = Join-Path $env:GITHUB_WORKSPACE 'dist\NoteVibe'
           New-Item -ItemType Directory -Force $dist | Out-Null
+          Copy-Item $env:NOTEVIBE_SETUP_ICON (Join-Path $env:GITHUB_WORKSPACE 'dist\notevibe.ico')
           Copy-Item target\release\notevibe.exe $dist
           $runtime = Join-Path $dist 'copilot-runtime'
           Copy-Item -Recurse $env:COPILOT_CLI_EXTRACT_DIR $runtime
@@ -126,15 +139,30 @@ jobs:
           $size = (Get-ChildItem -Recurse -File $dist | Measure-Object -Property Length -Sum).Sum
           "notevibe.exe: {0:N2} MB, package: {1:N1} MB" -f ((Get-Item "$dist\notevibe.exe").Length / 1MB), ($size / 1MB)
 
+      - name: Install pinned Inno Setup
+        shell: pwsh
+        env:
+          INNO_URL: https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe
+          INNO_SHA256: a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          Invoke-WebRequest -Uri $env:INNO_URL -OutFile $setup
+          $hash = (Get-FileHash -Path $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:INNO_SHA256) { throw "Inno Setup SHA-256 mismatch: $hash" }
+          $dir = Join-Path $env:RUNNER_TEMP 'notevibe-inno-setup'
+          $installed = Start-Process -FilePath $setup -ArgumentList @(
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', '/PORTABLE=1', '/NOICONS', "/DIR=`"$dir`""
+          ) -Wait -PassThru
+          if ($installed.ExitCode -ne 0) { throw "Installing Inno Setup failed ($($installed.ExitCode))" }
+          $compiler = Join-Path $dir 'ISCC.exe'
+          if (!(Test-Path $compiler)) { throw "Inno Setup compiler not found: $compiler" }
+          "NOTEVIBE_ISCC=$compiler" >> $env:GITHUB_ENV
+
       - name: Build installer
         shell: pwsh
         run: |
-          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $compiler)) {
-            choco install innosetup --yes --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'Installing Inno Setup failed' }
-          }
-          & $compiler "/DAppVersion=$env:NOTEVIBE_BUILD_VERSION" packaging\notevibe.iss
+          & $env:NOTEVIBE_ISCC "/DAppVersion=$env:NOTEVIBE_BUILD_VERSION" packaging\notevibe.iss
           if ($LASTEXITCODE -ne 0) { throw 'Building the installer failed' }
 
       - uses: actions/upload-artifact@v7
