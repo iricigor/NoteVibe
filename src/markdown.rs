@@ -235,6 +235,15 @@ enum Span {
 pub const BODY_SIZE: f32 = 15.0;
 pub const BODY_LINE: f32 = 24.0;
 
+pub fn scale_text(job: &mut LayoutJob, scale: f32) {
+    for section in &mut job.sections {
+        section.format.font_id.size *= scale;
+        if let Some(height) = &mut section.format.line_height {
+            *height *= scale;
+        }
+    }
+}
+
 static BOLD: LazyLock<FontFamily> = LazyLock::new(theme::document_bold);
 static ITALIC: LazyLock<FontFamily> = LazyLock::new(theme::document_italic);
 
@@ -478,6 +487,26 @@ fn inline_spans(s: &str, base: usize, style: Span, out: &mut Vec<(Range<usize>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_scaling_preserves_content_highlights_and_relative_markdown_sizes() {
+        let colors = theme::Palette::new(false, theme::DesignStyle::Swiss);
+        for (text, markdown) in [("", false), ("plain text", false),
+            ("# Heading\n**bold** and `code`\n```\nblock\n```", true)]
+        {
+            let original = layout_job(text, markdown, 200.0, Some(&(2..7)), colors, BODY_SIZE - 1.0);
+            let mut scaled = original.clone();
+            scale_text(&mut scaled, 2.0);
+            assert_eq!(scaled.text, original.text);
+            assert_eq!(scaled.wrap, original.wrap);
+            for (before, after) in original.sections.iter().zip(&scaled.sections) {
+                assert_eq!(after.format.font_id.size, before.format.font_id.size * 2.0);
+                assert_eq!(after.format.line_height, before.format.line_height.map(|height| height * 2.0));
+                assert_eq!(after.format.background, before.format.background);
+                assert_eq!(after.byte_range, before.byte_range);
+            }
+        }
+    }
 
     #[test]
     fn heading_sections_include_descendants_and_stop_at_peers_or_parents() {

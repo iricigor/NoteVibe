@@ -36,6 +36,12 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   line-number gutter. The button is pale when off and solid when on; the choice is
   remembered across restarts. Numbers follow actual lines, not wrapped rows, and stay
   aligned while scrolling, including with Markdown styling.
+- **Adjustable text size.** Press **Ctrl++ / Ctrl+-** (Ctrl+= also works), or hold **Ctrl**
+  while scrolling the mouse wheel up / down, to enlarge / shrink note text.
+  The same commands appear in **File menu → Edit** and the editor's right-click menu,
+  with their keyboard shortcuts shown beside them.
+  Markdown headings and code scale with it; window controls stay the same size.
+  The size is shared by all notes and remembered across restarts (8–48 points).
 - **A quiet ink companion.** A larger ink-drop icon overlaps the editor/status-bar seam
   after half a second, with text clearance and a separate click target.
   Once you start editing, and at least one more second has passed, it wakes into a little
@@ -60,7 +66,7 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   **Ctrl+F** opens a compact find bar for the active note, with a match count and optional
   **Match case**. Search wraps in both directions and scrolls the selected match into view.
   Press **Enter / Shift+Enter** in the search field for next / previous, or **Escape** to close.
-  Replace, Go to, Time/Date, formatting, web search, and font commands are not included.
+  Replace, Go to, Time/Date, formatting, web search, and font-selection commands are not included.
 
 ## Copilot
 
@@ -91,6 +97,7 @@ disabled. Opening Settings or changing this option does not start Copilot.
 | Ctrl+Shift+T | Restore all previous notes |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous note |
 | Ctrl+Shift+M | Toggle Markdown styling |
+| Ctrl++ / Ctrl+- (also Ctrl+=) | Increase / decrease text size |
 | Ctrl+Z | Undo |
 | Ctrl+X / Ctrl+C / Ctrl+V | Cut / copy / paste |
 | Delete / Ctrl+A | Delete selection or next character / select all |

@@ -30,6 +30,8 @@ const COMPANION_CLEARANCE: f32 = 104.0;
 const WINDOW_BUTTON_W: f32 = 46.0;
 const RESIZE_EDGE: f32 = 5.0;
 const PERSIST_DELAY: Duration = Duration::from_millis(1200);
+const MIN_TEXT_SIZE: f32 = 8.0;
+const MAX_TEXT_SIZE: f32 = 48.0;
 
 pub struct LaunchOptions {
     pub files: Vec<PathBuf>,
@@ -255,6 +257,7 @@ pub struct NoteVibe {
     autosave: AutosaveSettings,
     ai_internet_search: bool,
     show_line_numbers: bool,
+    text_size: f32,
     autosave_due: Instant,
     settings_open: bool,
     updates_open: bool,
@@ -336,6 +339,8 @@ impl NoteVibe {
             autosave_due: Instant::now() + Duration::from_secs(u64::from(session.autosave.seconds.max(1))),
             ai_internet_search: session.ai_internet_search,
             show_line_numbers: session.show_line_numbers,
+            text_size: session.text_size.filter(|size| size.is_finite())
+                .unwrap_or(markdown::BODY_SIZE).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE),
             settings_open: false,
             updates_open: false,
             update_worker: None,
@@ -836,6 +841,36 @@ impl NoteVibe {
 
     // -----------------------------------------------------------------------------------------
     // Input
+
+    fn change_text_size(&mut self, delta: f32) {
+        let size = (self.text_size + delta).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
+        if size != self.text_size {
+            self.text_size = size;
+            self.status = Some(StatusMsg::info(format!("Text size: {size:.0}")));
+            self.schedule_persist();
+        }
+    }
+
+    fn handle_text_size_input(&mut self, raw: &mut egui::RawInput) {
+        raw.events.retain(|event| {
+            let delta = match event {
+                egui::Event::Key { key, pressed, modifiers, .. }
+                    if modifiers.ctrl && !modifiers.alt
+                        && matches!(key, Key::Plus | Key::Equals | Key::Minus) =>
+                {
+                    if !pressed {
+                        return false;
+                    }
+                    if *key == Key::Minus { -1.0 } else { 1.0 }
+                }
+                egui::Event::MouseWheel { delta, modifiers, .. }
+                    if modifiers.ctrl && !modifiers.alt && delta.y != 0.0 => delta.y.signum(),
+                _ => return true,
+            };
+            self.change_text_size(delta);
+            false
+        });
+    }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let command = Modifiers::COMMAND;
@@ -1890,6 +1925,21 @@ impl NoteVibe {
                 ui.ctx().request_repaint();
             }
         }
+        ui.separator();
+        for (label, shortcut, delta, enabled) in [
+            ("Increase text size", "Ctrl++", 1.0, self.text_size < MAX_TEXT_SIZE),
+            ("Decrease text size", "Ctrl+-", -1.0, self.text_size > MIN_TEXT_SIZE),
+        ] {
+            if ui.add_enabled(enabled, egui::Button::new(label)
+                .shortcut_text(shortcut).min_size(vec2(ui.available_width(), 26.0))).clicked()
+            {
+                self.change_text_size(delta);
+                self.file_open = false;
+                self.focus_editor = true;
+                ui.close();
+                ui.ctx().request_repaint();
+            }
+        }
     }
 
     fn refresh_find(&mut self, ctx: &egui::Context) {
@@ -2055,6 +2105,7 @@ impl NoteVibe {
         let ctx = ui.ctx().clone();
         let colors = theme::palette(&ctx);
         let code_size = markdown::code_size(self.design_style);
+        let text_scale = self.text_size / markdown::BODY_SIZE;
         self.ensure_loaded(self.active);
         self.apply_edit_command(&ctx);
         self.ai_undo_shortcut(&ctx);
@@ -2142,7 +2193,8 @@ impl NoteVibe {
                 let headings = if is_markdown { markdown::headings(&tab.text) } else { Vec::new() };
                 let hidden = tab.folds.hidden_ranges(&headings);
                 let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
-                    let job = markdown::layout_job(buffer.as_str(), is_markdown, wrap_width, highlight.as_ref(), colors, code_size);
+                    let mut job = markdown::layout_job(buffer.as_str(), is_markdown, wrap_width, highlight.as_ref(), colors, code_size);
+                    markdown::scale_text(&mut job, text_scale);
                     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
                     markdown::fold_galley(galley, &hidden)
                 };
@@ -2545,7 +2597,7 @@ impl NoteVibe {
                         } else {
                             ui.add(egui::Label::new(
                                 egui::RichText::new(op.text.as_str())
-                                    .font(FontId::new(markdown::BODY_SIZE, theme::document()))
+                                    .font(FontId::new(self.text_size, theme::document()))
                                     .color(colors.ink),
                             ).wrap());
                         }
@@ -2612,7 +2664,7 @@ impl NoteVibe {
                                 .max_height(260.0)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
-                                    let galley = ui.painter().layout(text.clone(), FontId::new(markdown::BODY_SIZE, theme::document()), colors.ink, width - 10.0);
+                                    let galley = ui.painter().layout(text.clone(), FontId::new(self.text_size, theme::document()), colors.ink, width - 10.0);
                                     let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
                                     ui.painter().galley(rect.min, galley, colors.ink);
                                 });
@@ -2889,6 +2941,7 @@ impl NoteVibe {
             autosave: self.autosave,
             ai_internet_search: self.ai_internet_search,
             show_line_numbers: self.show_line_numbers,
+            text_size: Some(self.text_size),
             tabs,
         };
         if let Err(e) = doc::save_session(&session) {
@@ -2937,6 +2990,8 @@ impl eframe::App for NoteVibe {
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Intercept before egui turns Ctrl+wheel/keys into whole-interface zoom.
+        self.handle_text_size_input(raw_input);
         // Windows clipboard text uses CRLF; the editor works with LF only.
         for event in &mut raw_input.events {
             if let egui::Event::Paste(text) = event
@@ -3135,17 +3190,137 @@ mod tests {
     }
 
     fn run_frame_sized(ctx: &egui::Context, app: &mut NoteVibe, frame: &mut eframe::Frame, events: Vec<egui::Event>, size: Vec2) -> egui::FullOutput {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            time: Some(ctx.cumulative_frame_nr() as f64 * 0.25),
+            events,
+            ..egui::RawInput::default()
+        };
+        eframe::App::raw_input_hook(app, ctx, &mut raw);
         let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-                time: Some(ctx.cumulative_frame_nr() as f64 * 0.25),
-                events,
-                ..egui::RawInput::default()
-            },
+            raw,
             |ui| eframe::App::ui(app, ui, frame),
         );
         output.textures_delta.clear();
         output
+    }
+
+    #[test]
+    fn text_size_shortcuts_resize_notes_without_editing_or_zooming_controls() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.tabs[0].text = "Selected note text".into();
+        let tab_id = app.tabs[0].meta.id;
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        app.restore_selection(&ctx, &Selection { tab_id, range: 0..8 });
+        let zoom = ctx.zoom_factor();
+        for key in [Key::Plus, Key::Equals, Key::Minus] {
+            run_frame(&ctx, &mut app, &mut frame, vec![key_event(key, Modifiers::CTRL)]);
+        }
+        assert_eq!(app.text_size, markdown::BODY_SIZE + 1.0);
+        let wheel = |y, modifiers| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            modifiers,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        let output = run_frame(&ctx, &mut app, &mut frame, vec![wheel(120.0, Modifiers::CTRL)]);
+        assert_eq!(app.text_size, markdown::BODY_SIZE + 2.0);
+        assert_eq!(ctx.zoom_factor(), zoom);
+        let note = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == app.tabs[0].text
+                && text.galley.job.sections[0].format.line_height.is_some() =>
+                Some(&text.galley.job),
+            _ => None,
+        }).expect("Rendered note");
+        assert_eq!(note.sections[0].format.font_id.size, app.text_size);
+        run_frame(&ctx, &mut app, &mut frame, vec![wheel(-120.0, Modifiers::CTRL)]);
+        assert_eq!(app.text_size, markdown::BODY_SIZE + 1.0);
+        assert_eq!(app.tabs[0].text, "Selected note text");
+        assert_eq!(app.tabs[0].rev, 0);
+        let range = app.editor_cursor(&ctx).as_sorted_char_range();
+        assert_eq!((range.start.0, range.end.0), (0, 8));
+        assert!(app.persist_due.is_some());
+    }
+
+    #[test]
+    fn text_size_input_is_bounded_and_leaves_other_input_untouched() {
+        let (_, mut app, _) = headless_app();
+        for (start, key) in [(MIN_TEXT_SIZE, Key::Minus), (MAX_TEXT_SIZE, Key::Plus)] {
+            app.text_size = start;
+            let mut raw = egui::RawInput {
+                events: vec![key_event(key, Modifiers::CTRL)],
+                ..Default::default()
+            };
+            app.handle_text_size_input(&mut raw);
+            assert_eq!(app.text_size, start);
+            assert!(raw.events.is_empty());
+        }
+        let events = vec![
+            key_event(Key::Plus, Modifiers::NONE),
+            egui::Event::Text("+".into()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -120.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ];
+        let mut raw = egui::RawInput { events: events.clone(), ..Default::default() };
+        app.handle_text_size_input(&mut raw);
+        assert_eq!(raw.events, events);
+        assert_eq!(app.text_size, MAX_TEXT_SIZE);
+    }
+
+    #[test]
+    fn text_size_commands_work_in_main_edit_and_context_menus() {
+        for size in [vec2(360.0, 360.0), vec2(480.0, 640.0)] {
+        for context_menu in [false, true] {
+            let (ctx, mut app, mut frame) = headless_app();
+            app.tabs[0].text = "My note".into();
+            let click_at = |app: &mut NoteVibe, frame: &mut eframe::Frame, pos, button| {
+                for pressed in [true, false] {
+                    run_frame_sized(&ctx, app, frame, vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos, button, pressed, modifiers: Modifiers::NONE,
+                        },
+                    ], size);
+                }
+            };
+            run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
+            for (label, expected) in [("Increase text size", 16.0), ("Decrease text size", 15.0)] {
+                if context_menu {
+                    click_at(&mut app, &mut frame, pos2(120.0, 160.0), egui::PointerButton::Secondary);
+                } else {
+                    let pos = app.file_anchor.center();
+                    click_at(&mut app, &mut frame, pos, egui::PointerButton::Primary);
+                    let output = run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
+                    click_at(&mut app, &mut frame, label_center(&output, "Edit"), egui::PointerButton::Primary);
+                    assert!(app.file_open);
+                }
+                run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
+                let output = run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
+                let local_pos = label_center(&output, label);
+                let pos = if context_menu {
+                    ctx.layer_transform_to_global(LayerId::new(Order::Foreground,
+                        editor_id(app.tabs[0].meta.id).with("popup")))
+                        .map_or(local_pos, |transform| transform * local_pos)
+                } else {
+                    local_pos
+                };
+                click_at(&mut app, &mut frame, pos, egui::PointerButton::Primary);
+                run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
+                assert_eq!(app.text_size, expected);
+                assert!(!app.file_open);
+                assert!(!egui::Popup::is_id_open(&ctx, editor_id(app.tabs[0].meta.id).with("popup")));
+                assert_eq!(app.tabs[0].text, "My note");
+                assert_eq!(app.tabs[0].rev, 0);
+                assert_eq!(ctx.zoom_factor(), 1.0);
+            }
+        }
+        }
     }
 
     fn click(ctx: &egui::Context, app: &mut NoteVibe, frame: &mut eframe::Frame, pos: Pos2) {
