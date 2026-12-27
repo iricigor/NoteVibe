@@ -80,6 +80,7 @@ pub struct Session {
     pub design_style: DesignStyle,
     pub autosave: AutosaveSettings,
     pub ai_internet_search: bool,
+    pub show_line_numbers: bool,
     pub tabs: Vec<TabMeta>,
 }
 
@@ -388,6 +389,7 @@ mod tests {
             design_style: DesignStyle::Mono,
             autosave: AutosaveSettings { enabled: false, seconds: 17 },
             ai_internet_search: true,
+            show_line_numbers: true,
             tabs: vec![TabMeta {
                 id: 3,
                 title: "release notes".into(),
@@ -409,6 +411,7 @@ mod tests {
         assert_eq!(partial.design_style, DesignStyle::Paper);
         assert_eq!(partial.autosave, AutosaveSettings::default());
         assert!(!partial.ai_internet_search);
+        assert!(!partial.show_line_numbers);
     }
 
     #[test]
