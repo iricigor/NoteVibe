@@ -51,6 +51,13 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   Ask uses the whole note, or creates new text in an empty note. Responses are reviewed before
   replacing text. Opening the hub does not start Copilot; only submitting an AI action does.
   Menus are built on demand using native shapes, without blur or image assets.
+- **Everyday editing and search.** Right-click the editor or open **File menu → Edit**
+  for **Undo / Cut / Copy / Paste / Delete / Find / Find next / Find previous / Select all**.
+  Commands act on the note's selection, including whitespace, and text changes can be undone.
+  **Ctrl+F** opens a compact find bar for the active note, with a match count and optional
+  **Match case**. Search wraps in both directions and scrolls the selected match into view.
+  Press **Enter / Shift+Enter** in the search field for next / previous, or **Escape** to close.
+  Replace, Go to, Time/Date, formatting, web search, and font commands are not included.
 
 ## Copilot
 
@@ -81,6 +88,11 @@ disabled. Opening Settings or changing this option does not start Copilot.
 | Ctrl+Shift+T | Restore all previous notes |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous note |
 | Ctrl+Shift+M | Toggle Markdown styling |
+| Ctrl+Z | Undo |
+| Ctrl+X / Ctrl+C / Ctrl+V | Cut / copy / paste |
+| Delete / Ctrl+A | Delete selection or next character / select all |
+| Ctrl+F | Find in the active note |
+| F3 / Shift+F3 | Find next / previous (wraps) |
 | Ctrl+K | Open / close AI commands |
 | Ctrl+Enter / Esc | Accept / reject an AI suggestion |
 
