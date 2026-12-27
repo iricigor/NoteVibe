@@ -94,18 +94,23 @@ impl InkSprite {
             painter.multiply_opacity(((elapsed - REVEAL) / 0.18) as f32);
             ui.ctx().request_repaint_after(FRAME);
         }
-        if response.hovered() || response.has_focus() {
-            painter.rect_filled(rect, 4.0, crate::theme::palette(ui.ctx()).hover);
-            if response.has_focus() {
-                painter.rect_stroke(
-                    rect.shrink(0.5),
-                    4.0,
-                    Stroke::new(1.0, LAVENDER),
-                    egui::StrokeKind::Inside,
-                );
-            }
+        let attentive = response.hovered() || response.has_focus();
+        let attention = if motion {
+            ui.ctx().animate_bool_with_time(response.id.with("attention"), attentive, 0.15)
+        } else if attentive {
+            1.0
+        } else {
+            0.0
+        };
+        if response.has_focus() {
+            painter.rect_stroke(
+                rect.shrink(0.5),
+                4.0,
+                Stroke::new(1.0, LAVENDER),
+                egui::StrokeKind::Inside,
+            );
         }
-        paint(&painter, rect.shrink(4.0), pose, motion);
+        paint(&painter, rect.shrink(4.0), pose, motion, attention);
         match pose {
             Pose::Static if self.edited => {
                 ui.ctx().request_repaint_after(Duration::from_secs_f64((WAKE - elapsed).max(0.0)));
@@ -155,7 +160,7 @@ fn animations_enabled() -> bool {
     enabled != 0
 }
 
-fn paint(painter: &Painter, rect: Rect, pose: Pose, motion: bool) {
+fn paint(painter: &Painter, rect: Rect, pose: Pose, motion: bool, attention: f32) {
     if pose == Pose::Hidden {
         return;
     }
@@ -178,6 +183,7 @@ fn paint(painter: &Painter, rect: Rect, pose: Pose, motion: bool) {
         Pose::Static => (1.0, 0.0, 0.0, 0.0),
         _ => (1.0, 0.0, 1.0, 0.0),
     };
+    let eyes = eyes.max(attention * 1.15);
     let scale = rect.width().min(rect.height()) / 32.0;
     let point = |x: f32, y: f32| -> Pos2 {
         rect.center() + vec2((x - 16.0) / stretch, (y - 16.0) * stretch + lift) * scale
@@ -339,7 +345,7 @@ mod tests {
 
     #[test]
     fn reduced_motion_poses_are_still_and_all_poses_tessellate() {
-        fn shapes(pose: Pose, motion: bool, dark: bool) -> Vec<egui::epaint::ClippedShape> {
+        fn shapes(pose: Pose, motion: bool, dark: bool, attention: f32) -> Vec<egui::epaint::ClippedShape> {
             let ctx = egui::Context::default();
             ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
             let mut output = ctx.run_ui(Default::default(), |ui| {
@@ -348,6 +354,7 @@ mod tests {
                     Rect::from_min_size(Pos2::ZERO, vec2(28.0, 26.0)),
                     pose,
                     motion,
+                    attention,
                 );
             });
             let primitives = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
@@ -356,11 +363,50 @@ mod tests {
             output.shapes
         }
         for dark in [false, true] {
-            assert_eq!(shapes(Pose::Waiting(0.0), false, dark), shapes(Pose::Waiting(4.9), false, dark));
-            assert_eq!(shapes(Pose::Clicked(0.0), false, dark), shapes(Pose::Clicked(0.5), false, dark));
+            assert_eq!(shapes(Pose::Waiting(0.0), false, dark, 0.0), shapes(Pose::Waiting(4.9), false, dark, 0.0));
+            assert_eq!(shapes(Pose::Clicked(0.0), false, dark, 0.0), shapes(Pose::Clicked(0.5), false, dark, 0.0));
+            assert_ne!(shapes(Pose::Static, false, dark, 0.0), shapes(Pose::Static, false, dark, 1.0));
             for pose in [Pose::Static, Pose::Waiting(0.2), Pose::Waiting(4.9), Pose::Clicked(0.5)] {
-                shapes(pose, true, dark);
+                for attention in [0.0, 0.5, 1.0] {
+                    shapes(pose, true, dark, attention);
+                }
             }
+        }
+    }
+
+    #[test]
+    fn hovering_opens_eyes_without_a_background_or_permanently_waking_the_sprite() {
+        for motion in [false, true] {
+            let ctx = egui::Context::default();
+            let mut sprite = InkSprite { motion: Some(motion), ..Default::default() };
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(80.0, 80.0));
+            let mut frame = |time, hovered| {
+                let pos = if hovered { rect.center() } else { rect.max + vec2(20.0, 20.0) };
+                let input = egui::RawInput {
+                    time: Some(time),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    sprite.show(ui, rect);
+                });
+                output.textures_delta.clear();
+                assert!(!output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, Shape::Rect(r) if r.rect == rect && r.fill != Color32::TRANSPARENT)
+                }));
+                output.shapes.iter().filter(|shape| matches!(shape.shape, Shape::Ellipse(_))).count()
+            };
+            frame(0.0, false);
+            assert_eq!(frame(0.5, false), 0);
+            for step in 0..20 {
+                frame(0.6 + step as f64 * 0.05, true);
+            }
+            assert_eq!(frame(1.6, true), 4);
+            for step in 0..20 {
+                frame(1.7 + step as f64 * 0.05, false);
+            }
+            assert_eq!(frame(2.7, false), 0);
+            assert_eq!(sprite.pose(2.7), Pose::Static);
         }
     }
 }
