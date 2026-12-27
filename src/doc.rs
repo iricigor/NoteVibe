@@ -81,6 +81,7 @@ pub struct Session {
     pub autosave: AutosaveSettings,
     pub ai_internet_search: bool,
     pub show_line_numbers: bool,
+    pub text_size: Option<f32>,
     pub tabs: Vec<TabMeta>,
 }
 
@@ -393,6 +394,7 @@ mod tests {
             autosave: AutosaveSettings { enabled: false, seconds: 17 },
             ai_internet_search: true,
             show_line_numbers: true,
+            text_size: Some(20.0),
             tabs: vec![TabMeta {
                 id: 3,
                 title: "release notes".into(),
