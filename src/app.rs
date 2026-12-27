@@ -203,6 +203,7 @@ pub struct NoteVibe {
     design_style: DesignStyle,
     autosave: AutosaveSettings,
     ai_internet_search: bool,
+    show_line_numbers: bool,
     autosave_due: Instant,
     settings_open: bool,
     updates_open: bool,
@@ -281,6 +282,7 @@ impl NoteVibe {
             },
             autosave_due: Instant::now() + Duration::from_secs(u64::from(session.autosave.seconds.max(1))),
             ai_internet_search: session.ai_internet_search,
+            show_line_numbers: session.show_line_numbers,
             settings_open: false,
             updates_open: false,
             update_worker: None,
@@ -920,10 +922,10 @@ impl NoteVibe {
                     .hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, colors.hairline));
                 let buttons_w = if self.native_frame { 0.0 } else { WINDOW_BUTTON_W * 3.0 };
                 let more_rect = Rect::from_min_size(
-                    pos2(bar.right() - buttons_w - 42.0, bar.top() + 7.0),
-                    vec2(32.0, 32.0),
+                    pos2(bar.right() - buttons_w - 32.0, bar.top() + 7.0),
+                    vec2(28.0, 32.0),
                 );
-                let theme_rect = more_rect.translate(vec2(-38.0, 0.0));
+                let theme_rect = more_rect.translate(vec2(-32.0, 0.0));
                 let response = ui.interact(theme_rect, Id::unique("nv-appearance"), Sense::click());
                 if response.hovered() {
                     ui.painter().rect_filled(theme_rect, CornerRadius::same(8), colors.hover);
@@ -947,6 +949,26 @@ impl NoteVibe {
                     "Switch to light mode"
                 } else {
                     "Switch to dark mode"
+                });
+                let numbers_rect = theme_rect.translate(vec2(-32.0, 0.0));
+                let response = ui.put(numbers_rect, egui::Button::new(
+                    egui::RichText::new("42").monospace().color(
+                        if self.show_line_numbers { colors.ink } else { colors.faint.gamma_multiply(0.55) },
+                    ))
+                    .selected(self.show_line_numbers)
+                    .frame_when_inactive(self.show_line_numbers));
+                response.widget_info(|| egui::WidgetInfo::selected(
+                    egui::Role::CheckBox, true, self.show_line_numbers, "Line numbers",
+                ));
+                if response.clicked() {
+                    self.show_line_numbers = !self.show_line_numbers;
+                    self.schedule_persist();
+                    self.focus_editor = true;
+                }
+                response.on_hover_text(if self.show_line_numbers {
+                    "Hide line numbers"
+                } else {
+                    "Show line numbers"
                 });
                 let file_rect = Rect::from_min_size(
                     pos2(bar.left() + 6.0, bar.top() + 7.0),
@@ -990,7 +1012,7 @@ impl NoteVibe {
                 );
                 let new_width = if bar.width() < 560.0 { 30.0 } else { 72.0 };
                 let new_rect = Rect::from_min_size(
-                    pos2(theme_rect.left() - new_width - 8.0, bar.top() + 7.0),
+                    pos2(numbers_rect.left() - new_width - 2.0, bar.top() + 7.0),
                     vec2(new_width, 32.0),
                 );
                 self.new_anchor = new_rect;
@@ -1760,6 +1782,15 @@ impl NoteVibe {
                 };
                 let min_height = (panel.height() - 64.0).max(80.0);
                 let tab = &mut self.tabs[self.active];
+                let gutter = if self.show_line_numbers {
+                    let lines = tab.text.bytes().filter(|&b| b == b'\n').count() + 1;
+                    ui.painter().layout_no_wrap(
+                        lines.to_string(), FontId::monospace(12.0), colors.muted,
+                    ).size().x + 20.0
+                } else {
+                    0.0
+                };
+                let column = (column - gutter).max(80.0);
                 let is_markdown = tab.meta.mode == Mode::Markdown;
                 let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
                     let job = markdown::layout_job(buffer.as_str(), is_markdown, wrap_width, highlight.as_ref(), colors, code_size);
@@ -1771,7 +1802,7 @@ impl NoteVibe {
                     .show(ui, |ui| {
                         ui.add_space(22.0);
                         let row = ui.horizontal(|ui| {
-                            ui.add_space(margin);
+                            ui.add_space(margin + gutter);
                             egui::TextEdit::multiline(&mut tab.text)
                                 .id(id)
                                 .frame(Frame::NONE)
@@ -1786,6 +1817,12 @@ impl NoteVibe {
                         row.inner
                     });
                 let output = scroll.inner;
+                if self.show_line_numbers {
+                    draw_line_numbers(
+                        &ui.painter().with_clip_rect(scroll.inner_rect.intersect(ui.clip_rect())),
+                        &output.galley, output.galley_pos, colors.muted,
+                    );
+                }
                 changed = output.response.changed();
                 focused = output.response.has_focus();
                 cursor = output.cursor_range;
@@ -2400,6 +2437,7 @@ impl NoteVibe {
             design_style: self.design_style,
             autosave: self.autosave,
             ai_internet_search: self.ai_internet_search,
+            show_line_numbers: self.show_line_numbers,
             tabs,
         };
         if let Err(e) = doc::save_session(&session) {
@@ -2563,6 +2601,26 @@ fn text_label(ui: &mut Ui, text: &str, font: FontId, color: Color32) {
     ui.painter().galley(rect.min, galley, color);
 }
 
+fn draw_line_numbers(painter: &egui::Painter, galley: &Galley, origin: Pos2, color: Color32) {
+    let mut line = 1;
+    let mut first_row = true;
+    for row in &galley.rows {
+        let rect = row.rect().translate(origin.to_vec2());
+        if first_row && rect.bottom() >= painter.clip_rect().top()
+            && rect.top() <= painter.clip_rect().bottom()
+        {
+            painter.text(
+                pos2(origin.x - 12.0, rect.center().y), Align2::RIGHT_CENTER,
+                line.to_string(), FontId::monospace(12.0), color,
+            );
+        }
+        first_row = row.ends_with_newline;
+        if first_row {
+            line += 1;
+        }
+    }
+}
+
 fn elided(painter: &egui::Painter, text: &str, font: FontId, color: Color32, max_width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = TextWrapping::truncate_at_width(max_width.max(8.0));
@@ -2686,6 +2744,90 @@ mod tests {
             ]);
         }
         panic!("Could not scroll to UI label: {label}");
+    }
+
+    #[test]
+    fn toolbar_toggles_line_numbers_without_editing_notes() {
+        for workflow in [Workflow::WritingSheet, Workflow::RevisionBench] {
+            for style in DesignStyle::ALL {
+                let (ctx, mut app, mut frame) = headless_app();
+                app.workflow = workflow;
+                app.design_style = style;
+                app.tabs[0].text = "first\n\nlast\n".into();
+                let text = app.tabs[0].text.clone();
+                let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+                let toggle = label_center(&output, "42");
+                let off_color = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == "42" => Some(t.galley.job.sections[0].format.color),
+                    _ => None,
+                }).unwrap();
+                assert!(app.notes_anchor.right() < app.new_anchor.left());
+                click(&ctx, &mut app, &mut frame, toggle);
+                assert!(app.show_line_numbers);
+                assert!(app.persist_due.is_some());
+                let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+                for number in ["1", "2", "3", "4"] {
+                    label_center(&output, number);
+                }
+                let on_color = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == "42" => Some(t.galley.job.sections[0].format.color),
+                    _ => None,
+                }).unwrap();
+                assert_ne!(on_color, off_color);
+                assert_eq!(ctx.memory(|m| m.focused()), Some(editor_id(app.tabs[0].meta.id)));
+                click(&ctx, &mut app, &mut frame, toggle);
+                assert!(!app.show_line_numbers);
+                let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+                assert!(!output.shapes.iter().any(|s| matches!(&s.shape,
+                    egui::Shape::Text(t) if t.galley.job.text == "1")));
+                assert_eq!(app.tabs[0].text, text);
+                assert_eq!(app.tabs[0].rev, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn gutter_tracks_logical_lines_and_clips_with_the_editor() {
+        let ctx = egui::Context::default();
+        let wrapped = format!("# Heading\n{}\n\n", "wrapped \u{1f30d} text ".repeat(12));
+        for text in ["", "\n", wrapped.as_str()] {
+            for scrolled in [false, true] {
+                let mut expected = Vec::new();
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let colors = theme::palette(&ctx);
+                    let galley = ui.painter().layout_job(markdown::layout_job(
+                        text, true, 100.0, None, colors, markdown::BODY_SIZE,
+                    ));
+                    let origin = pos2(100.0, if scrolled { -60.0 } else { 20.0 });
+                    let clip = Rect::from_min_size(
+                        Pos2::ZERO, vec2(300.0, if scrolled { 80.0 } else { galley.size().y + 40.0 }),
+                    );
+                    let painter = ui.painter().with_clip_rect(clip);
+                    draw_line_numbers(&painter, &galley, origin, colors.muted);
+                    expected = galley.rows.iter().enumerate()
+                        .filter(|(i, _)| *i == 0 || galley.rows[i - 1].ends_with_newline)
+                        .enumerate()
+                        .filter_map(|(line, (_, row))| {
+                            let rect = row.rect().translate(origin.to_vec2());
+                            (rect.bottom() >= clip.top() && rect.top() <= clip.bottom())
+                                .then_some(((line + 1).to_string(), rect.center().y))
+                        }).collect();
+                    if !scrolled {
+                        assert_eq!(expected.len(), text.bytes().filter(|&b| b == b'\n').count() + 1);
+                    }
+                });
+                let labels: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos.y + t.galley.size().y / 2.0)),
+                    _ => None,
+                }).collect();
+                assert_eq!(labels.len(), expected.len());
+                for ((label, y), (number, start)) in labels.iter().zip(&expected) {
+                    assert_eq!(label, number);
+                    assert!((y - start).abs() < 1.0);
+                }
+                output.textures_delta.clear();
+            }
+        }
     }
 
     #[test]
@@ -3076,7 +3218,7 @@ mod tests {
             label_center(&output, "NoteVibe");
             label_center(&output, "My draft");
             assert!(app.file_anchor.right() < app.notes_anchor.left());
-            assert!(app.notes_anchor.width() >= 50.0);
+            assert!(app.notes_anchor.width() >= 50.0, "notes {:?}, new {:?}", app.notes_anchor, app.new_anchor);
             assert!(app.notes_anchor.right() < app.new_anchor.left());
             assert!(app.new_anchor.right() < app.appearance_anchor.left());
             assert!(app.appearance_anchor.right() < app.more_anchor.left());
@@ -3131,7 +3273,7 @@ mod tests {
                     ..TabMeta::default()
                 }).collect();
                 run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
-                assert!(app.notes_anchor.width() >= 50.0);
+                assert!(app.notes_anchor.width() >= 50.0, "notes {:?}, new {:?}", app.notes_anchor, app.new_anchor);
                 assert!(app.notes_anchor.right() < app.new_anchor.left());
                 if size.x > 560.0 {
                     let output = run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
