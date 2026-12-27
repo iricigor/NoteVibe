@@ -26,7 +26,9 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   surfaces and blue). Revision Bench + Paper is the default.
   Workflow and style are remembered independently of light/dark appearance.
   Changing them does not load Copilot or change your notes.
-  Close Settings with **Done**, Escape or a click outside the window.
+  Settings opens as a full in-app page with visual style previews and grouped sections.
+  Changes are remembered immediately. Choose **Back to note** or press Escape to return
+  to your note; clicking the page background does not dismiss Settings.
 - **One compact, branded header.** The logo and **NoteVibe** name stay visible beside the
   active-note dropdown. **+ New** creates a note (shown as **+** in a narrow window).
   The **…** menu contains **Save as** and **Close note**, using the same
