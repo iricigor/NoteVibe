@@ -1,3 +1,7 @@
+#if Ver < EncodeVer(6,7,4)
+  #error Inno Setup 6.7.4 or later is required
+#endif
+
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
@@ -18,7 +22,8 @@ OutputDir=..\dist
 OutputBaseFilename=NoteVibe-{#AppVersion}-windows-x64-setup
 Compression=lzma2
 SolidCompression=yes
-WizardStyle=modern
+WizardStyle=modern dynamic
+SetupIconFile=..\dist\notevibe.ico
 UninstallDisplayIcon={app}\notevibe.exe
 CloseApplications=yes
 ChangesAssociations=yes

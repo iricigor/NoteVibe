@@ -176,6 +176,8 @@ the workflow run number, with generated release notes and a `NoteVibe-windows-x6
 Releases also include `NoteVibe-0.1.N-windows-x64-setup.exe`, a per-user Windows installer
 with a Start menu shortcut, an optional desktop shortcut, and an uninstaller.
 It includes the Copilot runtime and does not require administrator privileges.
+The installer follows Windows' light/dark appearance and uses NoteVibe's red "N"
+as its setup executable icon.
 The executable embeds NoteVibe's red "N" icon at multiple sizes, so Windows displays it
 in Explorer, installed shortcuts, and the uninstaller without a separate icon file.
 Pull request builds and manual runs produce both artifacts but do not publish releases.
@@ -189,8 +191,32 @@ gh run download --repo iricigor/NoteVibe --name NoteVibe-windows-x64 --dir dist\
 ```
 
 To build locally you need Rust 1.94+ and the MSVC build tools: `cargo build --locked --release`.
-The installer is built with Inno Setup 6 using `packaging\notevibe.iss`, after staging
-the executable and runtime in `dist\NoteVibe`.
+The installer is built with Inno Setup 6.7.4 or later using `packaging\notevibe.iss`,
+after staging the executable and runtime in `dist\NoteVibe` and the generated app
+icon in `dist\notevibe.ico` (outside the installed app's files). To find the icon
+from the exact local build without guessing Cargo's build-directory hash:
+
+```powershell
+$buildOutput = & cargo build --locked --release --message-format=json,json-render-diagnostics
+if ($LASTEXITCODE -ne 0) { throw 'Building NoteVibe failed' }
+$icons = @($buildOutput | ForEach-Object {
+    $message = $_ | ConvertFrom-Json
+    if ($message.reason -eq 'build-script-executed') {
+        $icon = Join-Path $message.out_dir 'notevibe.ico'
+        if (Test-Path $icon) { $icon }
+    }
+})
+if ($icons.Count -ne 1) { throw 'Expected exactly one generated NoteVibe icon' }
+New-Item -ItemType Directory -Force dist | Out-Null
+Copy-Item $icons[0] dist\notevibe.ico
+& 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' packaging\notevibe.iss
+if ($LASTEXITCODE -ne 0) { throw 'Building the installer failed' }
+```
+
+CI always downloads Inno Setup **6.7.4** from its official GitHub release, verifies
+the pinned SHA-256 checksum, and uses that exact compiler rather than a runner's
+preinstalled version. Compiler upgrades require updating both the download URL and
+checksum. This verification does not code-sign NoteVibe or remove SmartScreen warnings.
 
 ## Diagnostics
 
