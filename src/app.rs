@@ -1398,6 +1398,7 @@ impl NoteVibe {
                     egui::RichText::new("42").monospace().color(
                         if self.show_line_numbers { colors.ink } else { colors.faint.gamma_multiply(0.55) },
                     ))
+                    .wrap_mode(egui::TextWrapMode::Extend)
                     .selected(self.show_line_numbers)
                     .frame_when_inactive(self.show_line_numbers));
                 response.widget_info(|| egui::WidgetInfo::selected(
@@ -3686,9 +3687,18 @@ mod tests {
                     app.native_frame = native_frame;
                     app.tabs[0].meta.mode = mode;
                     let output = run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), vec2(width, 360.0));
+                    let text = output.shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == "42" => Some(text),
+                        _ => None,
+                    }).expect("line-number toggle");
+                    assert_eq!(text.galley.rows.len(), 1, "42 must stay on one row");
+                    let bounds = Rect::from_min_size(text.pos, text.galley.size());
+                    assert!(bounds.top() >= 360.0 - STATUS_H);
+                    assert!(bounds.bottom() <= 360.0);
                     let toggle = label_center(&output, "42");
                     assert!((360.0 - STATUS_H..360.0).contains(&toggle.y));
                     let mode_label = label_center(&output, if mode == Mode::Plain { "Plain text" } else { "Markdown" });
+                    assert!((toggle.y - mode_label.y).abs() < 1.0, "Status controls must align");
                     assert!(toggle.x < mode_label.x);
                     assert!(!companion_rect(Rect::from_min_size(pos2(0.0, 360.0 - STATUS_H), vec2(width, STATUS_H))).contains(toggle));
                 }
