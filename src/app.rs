@@ -186,6 +186,57 @@ fn cursor_range(range: &Range<usize>) -> CCursorRange {
     CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end))
 }
 
+#[derive(Clone, Copy)]
+enum EditCommand {
+    Undo,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    Find,
+    FindNext,
+    FindPrevious,
+    SelectAll,
+}
+
+#[derive(Default)]
+struct FindState {
+    open: bool,
+    focus: bool,
+    query: String,
+    case_sensitive: bool,
+    cache: Option<(u64, u64, String, bool)>,
+    matches: Vec<Range<usize>>,
+    current: Option<usize>,
+    reveal: bool,
+}
+
+/// Search in character coordinates, just like TextEdit's selection.
+fn find_matches(text: &str, query: &str, case_sensitive: bool) -> Vec<Range<usize>> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let query = if case_sensitive { query.to_owned() } else { query.to_lowercase() };
+    let mut searchable = String::with_capacity(text.len());
+    let mut boundaries = vec![(0, 0)];
+    for (index, ch) in text.chars().enumerate() {
+        if case_sensitive {
+            searchable.push(ch);
+        } else {
+            searchable.extend(ch.to_lowercase());
+        }
+        boundaries.push((searchable.len(), index + 1));
+    }
+    searchable.match_indices(query.as_str())
+        .filter_map(|(byte, _)| {
+            // Lowercasing can expand a character: never select part of that expansion.
+            let start = boundaries.binary_search_by_key(&byte, |(byte, _)| *byte).ok()?;
+            let end = boundaries.binary_search_by_key(&(byte + query.len()), |(byte, _)| *byte).ok()?;
+            Some(boundaries[start].1..boundaries[end].1)
+        })
+        .collect()
+}
+
 pub struct NoteVibe {
     tabs: Vec<Tab>,
     active: usize,
@@ -223,6 +274,8 @@ pub struct NoteVibe {
     hub_focus: bool,
     hub_prompt: String,
     hub_anchor: Rect,
+    edit_command: Option<EditCommand>,
+    find: FindState,
 
     milestones: Milestones,
     startup_log: bool,
@@ -300,6 +353,8 @@ impl NoteVibe {
             hub_focus: false,
             hub_prompt: String::new(),
             hub_anchor: Rect::NOTHING,
+            edit_command: None,
+            find: FindState::default(),
             milestones: Milestones {
                 main: launch.main_ms,
                 window_ready,
@@ -522,6 +577,11 @@ impl NoteVibe {
         self.notes_open = false;
         self.more_open = false;
         self.file_open = false;
+        self.find.current = None;
+        self.find.reveal = false;
+        self.find.cache = None;
+        self.find.focus = false;
+        self.edit_command = None;
         self.focus_editor = true;
         self.selection = None;
         self.input = None;
@@ -779,7 +839,7 @@ impl NoteVibe {
         let command = Modifiers::COMMAND;
         let command_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let pressed = |modifiers: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(modifiers, key));
-        if (self.hub_open || self.file_open || self.notes_open || self.more_open || self.settings_open || self.updates_open)
+        if (self.hub_open || self.file_open || self.notes_open || self.more_open || self.settings_open || self.updates_open || self.find.open)
             && pressed(Modifiers::NONE, Key::Escape)
         {
             self.hub_open = false;
@@ -788,7 +848,18 @@ impl NoteVibe {
             self.more_open = false;
             self.settings_open = false;
             self.updates_open = false;
+            self.find.open = false;
+            self.find.focus = false;
             self.focus_editor = true;
+        }
+        if !self.settings_open && !self.updates_open && !self.editor_locked() {
+            if pressed(command, Key::F) {
+                self.edit_command = Some(EditCommand::Find);
+            } else if pressed(Modifiers::SHIFT, Key::F3) {
+                self.edit_command = Some(EditCommand::FindPrevious);
+            } else if pressed(Modifiers::NONE, Key::F3) {
+                self.edit_command = Some(EditCommand::FindNext);
+            }
         }
         if pressed(command, Key::K) {
             self.toggle_hub();
@@ -1169,7 +1240,7 @@ impl NoteVibe {
             .fade_in(false)
             .show(ctx, |ui| {
                 popover_frame(ctx).inner_margin(8).show(ui, |ui| {
-                    ui.set_min_width(200.0);
+                    ui.set_width(220.0);
                     for (label, shortcut, action) in [
                         ("Save as...", "Ctrl+Shift+S", TabAction::SaveAs),
                         ("Close note", "Ctrl+W", TabAction::Close(self.active)),
@@ -1621,6 +1692,8 @@ impl NoteVibe {
                         }
                     }
                     ui.separator();
+                    ui.menu_button("Edit", |ui| self.edit_menu(ui));
+                    ui.separator();
                     if ui.add(egui::Button::new("Settings").min_size(vec2(ui.available_width(), 28.0))).clicked() {
                         chosen = Some(TabAction::Settings);
                     }
@@ -1634,6 +1707,8 @@ impl NoteVibe {
             self.file_open = false;
             self.focus_editor = true;
             self.apply(action, ctx, frame);
+        } else if self.edit_command.is_some() {
+            self.file_open = false;
         } else if clicked_outside(ctx, area.response.rect, self.file_anchor) {
             self.file_open = false;
             self.focus_editor = true;
@@ -1715,24 +1790,234 @@ impl NoteVibe {
     // -----------------------------------------------------------------------------------------
     // Editor and AI overlay
 
+    fn editor_locked(&self) -> bool {
+        self.op.as_ref().is_some_and(|op| op.tab_id == self.tabs[self.active].meta.id)
+            || self.settings_open || self.updates_open || self.notes_open || self.more_open
+    }
+
+    fn editor_cursor(&self, ctx: &egui::Context) -> CCursorRange {
+        egui::TextEdit::load_state(ctx, editor_id(self.tabs[self.active].meta.id))
+            .and_then(|state| state.cursor.char_range())
+            .unwrap_or_else(|| CCursorRange::one(CCursor::new(0)))
+    }
+
+    fn edit_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(200.0);
+        let tab = &self.tabs[self.active];
+        let cursor = self.editor_cursor(ui.ctx());
+        let editable = !self.editor_locked();
+        let has_selection = !cursor.is_empty();
+        let can_undo = tab.ai_undo.as_ref().is_some_and(|undo| undo.after == tab.text)
+            || egui::TextEdit::load_state(ui.ctx(), editor_id(tab.meta.id))
+                .is_some_and(|state| state.undoer().has_undo(&(cursor, tab.text.clone())));
+        for (label, shortcut, command, enabled) in [
+            ("Undo", "Ctrl+Z", EditCommand::Undo, can_undo),
+            ("Cut", "Ctrl+X", EditCommand::Cut, has_selection),
+            ("Copy", "Ctrl+C", EditCommand::Copy, has_selection),
+            ("Paste", "Ctrl+V", EditCommand::Paste, true),
+            ("Delete", "Del", EditCommand::Delete, has_selection || cursor.primary.index.0 < tab.text.chars().count()),
+            ("Find", "Ctrl+F", EditCommand::Find, true),
+            ("Find next", "F3", EditCommand::FindNext, !self.find.query.is_empty()),
+            ("Find previous", "Shift+F3", EditCommand::FindPrevious, !self.find.query.is_empty()),
+            ("Select all", "Ctrl+A", EditCommand::SelectAll, !tab.text.is_empty()),
+        ] {
+            if matches!(command, EditCommand::Find | EditCommand::SelectAll) {
+                ui.separator();
+            }
+            if ui.add_enabled(editable && enabled, egui::Button::new(label)
+                .shortcut_text(shortcut).min_size(vec2(ui.available_width(), 26.0))).clicked()
+            {
+                self.edit_command = Some(command);
+                ui.close();
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    fn refresh_find(&mut self, ctx: &egui::Context) {
+        let tab = &self.tabs[self.active];
+        let cache = (tab.meta.id, tab.rev, self.find.query.clone(), self.find.case_sensitive);
+        if self.find.cache.as_ref() == Some(&cache) {
+            return;
+        }
+        let caret = self.editor_cursor(ctx).as_sorted_char_range().start.0;
+        self.find.matches = find_matches(&tab.text, &self.find.query, self.find.case_sensitive);
+        self.find.current = self.find.matches.iter().position(|range| range.start >= caret)
+            .or_else(|| (!self.find.matches.is_empty()).then_some(0));
+        self.find.cache = Some(cache);
+    }
+
+    fn select_find_match(&mut self, ctx: &egui::Context) {
+        if let Some(range) = self.find.current.and_then(|index| self.find.matches.get(index)) {
+            let id = editor_id(self.tabs[self.active].meta.id);
+            let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+            state.cursor.set_char_range(Some(cursor_range(range)));
+            state.store(ctx, id);
+            self.find.reveal = true;
+            self.selection = None;
+            ctx.request_repaint();
+        }
+    }
+
+    fn navigate_find(&mut self, ctx: &egui::Context, previous: bool) {
+        self.refresh_find(ctx);
+        let cursor = self.editor_cursor(ctx).as_sorted_char_range();
+        let selected = cursor.start.0..cursor.end.0;
+        let count = self.find.matches.len();
+        self.find.current = if count == 0 {
+            None
+        } else if let Some(index) = self.find.matches.iter().position(|range| *range == selected) {
+            Some(if previous { (index + count - 1) % count } else { (index + 1) % count })
+        } else if previous {
+            Some(self.find.matches.iter().rposition(|range| range.start < selected.start).unwrap_or(count - 1))
+        } else {
+            Some(self.find.matches.iter().position(|range| range.start >= selected.end).unwrap_or(0))
+        };
+        self.select_find_match(ctx);
+    }
+
+    fn apply_edit_command(&mut self, ctx: &egui::Context) {
+        let Some(command) = self.edit_command.take() else { return };
+        if self.editor_locked() {
+            return;
+        }
+        self.file_open = false;
+        self.hub_open = false;
+        self.input = None;
+        let id = editor_id(self.tabs[self.active].meta.id);
+        egui::Popup::close_id(ctx, id.with("popup"));
+        match command {
+            EditCommand::Find => {
+                let cursor = self.editor_cursor(ctx).as_sorted_char_range();
+                if cursor.start != cursor.end {
+                    self.find.query = textio::char_slice(&self.tabs[self.active].text,
+                        &(cursor.start.0..cursor.end.0)).to_owned();
+                }
+                self.find.open = true;
+                self.find.focus = true;
+                self.focus_editor = false;
+                self.refresh_find(ctx);
+                self.select_find_match(ctx);
+                return;
+            }
+            EditCommand::FindNext | EditCommand::FindPrevious => {
+                self.find.open = true;
+                if self.find.query.is_empty() {
+                    self.find.focus = true;
+                    self.focus_editor = false;
+                    return;
+                }
+                self.navigate_find(ctx, matches!(command, EditCommand::FindPrevious));
+            }
+            EditCommand::SelectAll => {
+                let range = 0..self.tabs[self.active].text.chars().count();
+                let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+                state.cursor.set_char_range(Some(cursor_range(&range)));
+                state.store(ctx, id);
+            }
+            EditCommand::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
+            EditCommand::Cut | EditCommand::Copy => ctx.input_mut(|i| {
+                i.events.push(if matches!(command, EditCommand::Cut) { egui::Event::Cut } else { egui::Event::Copy });
+            }),
+            EditCommand::Undo | EditCommand::Delete => ctx.input_mut(|i| {
+                i.events.push(egui::Event::Key {
+                    key: if matches!(command, EditCommand::Undo) { Key::Z } else { Key::Delete },
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: if matches!(command, EditCommand::Undo) { Modifiers::COMMAND } else { Modifiers::NONE },
+                });
+            }),
+        }
+        self.find.focus = false;
+        self.focus_editor = true;
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+
+    fn find_bar(&mut self, ui: &mut Ui) {
+        if !self.find.open {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let mut direction = None;
+        let mut close = false;
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Find");
+            let find_id = Id::unique("nv-find-query");
+            if self.find.focus {
+                let mut state = egui::TextEdit::load_state(&ctx, find_id).unwrap_or_default();
+                state.cursor.set_char_range(Some(cursor_range(&(0..self.find.query.chars().count()))));
+                state.store(&ctx, find_id);
+            }
+            let edit = ui.add(egui::TextEdit::singleline(&mut self.find.query)
+                .id(find_id).hint_text("Search this note")
+                .desired_width((ui.available_width() - 230.0).clamp(100.0, 260.0)));
+            changed |= edit.changed();
+            if self.find.focus {
+                edit.request_focus();
+                self.find.focus = false;
+            }
+            if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                direction = Some(ui.input(|i| i.modifiers.shift));
+                edit.request_focus();
+            }
+            changed |= ui.checkbox(&mut self.find.case_sensitive, "Match case").changed();
+            let enabled = !self.find.matches.is_empty();
+            if ui.add_enabled(enabled, egui::Button::new("Previous")).clicked() {
+                direction = Some(true);
+            }
+            if ui.add_enabled(enabled, egui::Button::new("Next")).clicked() {
+                direction = Some(false);
+            }
+            let count = self.find.matches.len();
+            if !self.find.query.is_empty() {
+                if count == 0 {
+                    ui.label("No matches");
+                } else {
+                    ui.label(format!("{} of {count}", self.find.current.map_or(0, |index| index + 1)));
+                }
+            }
+            close = ui.button("Close").clicked();
+        });
+        ui.separator();
+        if changed {
+            self.refresh_find(&ctx);
+            self.select_find_match(&ctx);
+        } else if let Some(previous) = direction {
+            self.navigate_find(&ctx, previous);
+        }
+        if close {
+            self.find.open = false;
+            self.focus_editor = true;
+        }
+    }
+
     fn editor(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let colors = theme::palette(&ctx);
         let code_size = markdown::code_size(self.design_style);
         self.ensure_loaded(self.active);
+        self.apply_edit_command(&ctx);
         self.ai_undo_shortcut(&ctx);
+        if self.find.open {
+            self.refresh_find(&ctx);
+        }
 
         let tab_id = self.tabs[self.active].meta.id;
         let id = editor_id(tab_id);
-        let locked = self.op.as_ref().is_some_and(|op| op.tab_id == tab_id)
-            || self.settings_open || self.notes_open || self.more_open;
-        let highlight = self.highlight_for(tab_id);
+        let context_open = egui::Popup::is_id_open(&ctx, id.with("popup"));
+        let locked = self.editor_locked() || context_open || self.file_open;
+        let context_selection = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary))
+            .then(|| self.editor_cursor(&ctx))
+            .filter(|range| !range.is_empty());
         if !locked
             && !self.hub_open
             && !self.file_open
             && !self.notes_open
             && !self.more_open
             && !self.settings_open
+            && !self.find.focus
             && (self.focus_editor
                 || (self.input.is_none() && ctx.memory(|m| m.focused().is_none())))
         {
@@ -1747,6 +2032,14 @@ impl NoteVibe {
         egui::CentralPanel::no_frame()
             .frame(Frame::NONE.fill(colors.background))
             .show(ui, |ui| {
+                ui.add_enabled_ui(!locked, |ui| self.find_bar(ui));
+                let highlight = self.highlight_for(tab_id);
+                let reveal = if self.find.reveal {
+                    self.find.current.and_then(|index| self.find.matches.get(index)).cloned()
+                } else {
+                    None
+                };
+                self.find.reveal = false;
                 let panel = ui.max_rect();
                 let clearance = if self.review_in_pane() { 0.0 } else { COMPANION_CLEARANCE };
                 let available = (panel.width() - clearance).max(160.0);
@@ -1759,6 +2052,7 @@ impl NoteVibe {
                     margin
                 };
                 let min_height = (panel.height() - 64.0).max(80.0);
+                let cursor_before = self.editor_cursor(&ctx);
                 let tab = &mut self.tabs[self.active];
                 let is_markdown = tab.meta.mode == Mode::Markdown;
                 let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
@@ -1782,10 +2076,32 @@ impl NoteVibe {
                                 .layouter(&mut layouter)
                                 .show(ui)
                         });
+                        if let Some(range) = &reveal {
+                            let rect = row.inner.galley.pos_from_cursor(CCursor::new(range.start))
+                                .translate(row.inner.galley_pos.to_vec2());
+                            ui.scroll_to_rect_animation(rect, Some(egui::Align::Center),
+                                egui::style::ScrollAnimation::none());
+                        }
                         ui.add_space(40.0);
                         row.inner
                     });
-                let output = scroll.inner;
+                let mut output = scroll.inner;
+                let retained_cursor = if context_open || self.file_open
+                    || (self.find.open && !output.response.has_focus())
+                {
+                    Some(cursor_before)
+                } else {
+                    context_selection.filter(|_| ctx.input(|i| {
+                        i.pointer.interact_pos().is_some_and(|pos| output.response.rect.contains(pos))
+                    }))
+                };
+                // TextEdit collapses selections when another widget owns keyboard input.
+                if let Some(range) = retained_cursor {
+                    output.state.cursor.set_char_range(Some(range));
+                    output.state.clone().store(&ctx, id);
+                    output.cursor_range = Some(range);
+                }
+                output.response.context_menu(|ui| self.edit_menu(ui));
                 changed = output.response.changed();
                 focused = output.response.has_focus();
                 cursor = output.cursor_range;
@@ -1853,6 +2169,9 @@ impl NoteVibe {
                 .filter(|s| s.tab_id == tab_id)
                 .map(|s| s.range.clone());
         }
+        if self.find.open {
+            return self.find.current.and_then(|index| self.find.matches.get(index)).cloned();
+        }
         self.input
             .as_ref()
             .filter(|input| input.selection.tab_id == tab_id)
@@ -1882,7 +2201,9 @@ impl NoteVibe {
     }
 
     fn draw_ai_overlay(&mut self, ctx: &egui::Context, view: &EditorView, tab_id: u64) {
-        if self.hub_open || self.file_open || self.settings_open {
+        if self.hub_open || self.file_open || self.settings_open || self.find.open
+            || egui::Popup::is_id_open(ctx, editor_id(tab_id).with("popup"))
+        {
             return;
         }
         let running = self
@@ -2686,6 +3007,197 @@ mod tests {
             ]);
         }
         panic!("Could not scroll to UI label: {label}");
+    }
+
+    fn key_event(key: Key, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn find_handles_unicode_case_empty_queries_and_character_expansions() {
+        assert_eq!(find_matches("a 🌍 ÉTÉ été", "été", false), vec![4..7, 8..11]);
+        assert_eq!(find_matches("a 🌍 ÉTÉ été", "été", true), vec![8..11]);
+        assert_eq!(find_matches("🌍🌍", "🌍", false), vec![0..1, 1..2]);
+        assert_eq!(find_matches("banana", "ana", true), vec![1..4]);
+        assert_eq!(find_matches("İ i", "i", false), vec![2..3]);
+        assert_eq!(find_matches("İ i", "İ", false), vec![0..1]);
+        assert!(find_matches("note", "", false).is_empty());
+        assert!(find_matches("", "note", false).is_empty());
+        assert!(find_matches("note", "missing", false).is_empty());
+    }
+
+    #[test]
+    fn edit_commands_preserve_whitespace_selections_and_use_native_undo_and_clipboard() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.tabs[0].text = "a  🌍b".into();
+        let tab_id = app.tabs[0].meta.id;
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        app.restore_selection(&ctx, &Selection { tab_id, range: 1..3 });
+        app.edit_command = Some(EditCommand::Copy);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(output.platform_output.commands.iter()
+            .any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "  ")));
+        assert_eq!(app.tabs[0].text, "a  🌍b");
+        app.edit_command = Some(EditCommand::Cut);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert_eq!(app.tabs[0].text, "a🌍b");
+        assert_eq!(app.tabs[0].rev, 1);
+        app.edit_command = Some(EditCommand::Undo);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert_eq!(app.tabs[0].text, "a  🌍b");
+        app.restore_selection(&ctx, &Selection { tab_id, range: 3..4 });
+        app.edit_command = Some(EditCommand::Paste);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(output.viewport_output.values().any(|viewport| viewport.commands.iter()
+            .any(|command| matches!(command, ViewportCommand::RequestPaste))));
+        run_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Paste("é\n".into())]);
+        assert_eq!(app.tabs[0].text, "a  é\nb");
+        app.edit_command = Some(EditCommand::SelectAll);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let range = app.editor_cursor(&ctx).as_sorted_char_range();
+        assert_eq!((range.start.0, range.end.0), (0, 6));
+        app.edit_command = Some(EditCommand::Delete);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(app.tabs[0].text.is_empty());
+        assert!(app.persist_due.is_some());
+    }
+
+    #[test]
+    fn find_shortcuts_wrap_without_editing_and_close_back_to_editor() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.tabs[0].text = "🌍 alpha ALPHA".into();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        app.restore_selection(&ctx, &Selection { tab_id: app.tabs[0].meta.id, range: 0..0 });
+        run_frame(&ctx, &mut app, &mut frame, vec![key_event(Key::F, Modifiers::COMMAND)]);
+        assert!(app.find.open);
+        assert!(ctx.memory(|m| m.has_focus(Id::unique("nv-find-query"))));
+        run_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Text("alpha".into())]);
+        assert_eq!(app.find.matches, vec![2..7, 8..13]);
+        assert_eq!(app.find.current, Some(0));
+        run_frame(&ctx, &mut app, &mut frame, vec![key_event(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.find.current, Some(1));
+        assert!(ctx.memory(|m| m.has_focus(Id::unique("nv-find-query"))));
+        run_frame(&ctx, &mut app, &mut frame, vec![key_event(Key::Enter, Modifiers::SHIFT)]);
+        assert_eq!(app.find.current, Some(0));
+        run_frame(&ctx, &mut app, &mut frame, vec![key_event(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.find.current, Some(1));
+        run_frame(&ctx, &mut app, &mut frame, vec![key_event(Key::F3, Modifiers::NONE)]);
+        assert_eq!(app.find.current, Some(0));
+        run_frame(&ctx, &mut app, &mut frame, vec![key_event(Key::F3, Modifiers::SHIFT)]);
+        assert_eq!(app.find.current, Some(1));
+        run_frame(&ctx, &mut app, &mut frame, vec![key_event(Key::Escape, Modifiers::NONE)]);
+        assert!(!app.find.open);
+        assert!(ctx.memory(|m| m.has_focus(editor_id(app.tabs[0].meta.id))));
+        assert_eq!(app.tabs[0].text, "🌍 alpha ALPHA");
+        assert_eq!(app.tabs[0].rev, 0);
+        assert!(app.ai.is_none());
+    }
+
+    #[test]
+    fn find_refreshes_for_edits_and_tabs_and_commands_respect_ai_lock() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.tabs[0].text = "first first".into();
+        app.find.query = "first".into();
+        app.find.open = true;
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert_eq!(app.find.matches, vec![0..5, 6..11]);
+        app.tabs[0].text = "first".into();
+        app.tabs[0].rev += 1;
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert_eq!(app.find.matches, vec![0..5]);
+        app.new_tab();
+        app.tabs[app.active].text = "no result".into();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(app.find.matches.is_empty());
+        let tab_id = app.tabs[app.active].meta.id;
+        app.op = Some(AiOp {
+            id: 1, tab_id, action: Action::Rewrite, range: 0..9,
+            original: "no result".into(), text: String::new(), done: false,
+        });
+        app.edit_command = Some(EditCommand::SelectAll);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        app.edit_command = Some(EditCommand::Delete);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert_eq!(app.tabs[app.active].text, "no result");
+        assert_eq!(app.tabs[app.active].rev, 0);
+    }
+
+    #[test]
+    fn find_reveals_distant_matches_and_reports_no_results() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.tabs[0].text = format!("{}needle", "A line of text\n".repeat(200));
+        app.find.query = "needle".into();
+        app.edit_command = Some(EditCommand::FindNext);
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let start = app.find.matches[0].start;
+        let visible = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == app.tabs[0].text => {
+                let rect = text.galley.pos_from_cursor(CCursor::new(start))
+                    .translate(text.pos.to_vec2());
+                Some((rect, shape.clip_rect))
+            }
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert!(visible.iter().any(|(rect, clip)| clip.contains(rect.center())), "{visible:?}");
+        app.find.query = "absent".into();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        label_center(&output, "No matches");
+        assert!(app.find.current.is_none());
+    }
+
+    #[test]
+    fn edit_commands_are_reachable_from_file_and_context_menus() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.tabs[0].text = "My note".into();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let anchor = app.file_anchor.center();
+        click(&ctx, &mut app, &mut frame, anchor);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Edit"));
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Select all"));
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(!app.file_open);
+        let range = app.editor_cursor(&ctx).as_sorted_char_range();
+        assert_eq!((range.start.0, range.end.0), (0, 7));
+        let pos = pos2(180.0, 170.0);
+        for pressed in [true, false] {
+            run_frame(&ctx, &mut app, &mut frame, vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        let range = app.editor_cursor(&ctx).as_sorted_char_range();
+        assert_eq!((range.start.0, range.end.0), (0, 7), "Right-click must retain the selection");
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(egui::Popup::is_id_open(&ctx, editor_id(app.tabs[0].meta.id).with("popup")));
+        let range = app.editor_cursor(&ctx).as_sorted_char_range();
+        assert_eq!((range.start.0, range.end.0), (0, 7), "Open popup must retain the selection");
+        let local_pos = label_center(&output, "Copy");
+        let copy_pos = ctx.layer_transform_to_global(LayerId::new(Order::Foreground,
+            editor_id(app.tabs[0].meta.id).with("popup"))).map_or(local_pos, |transform| transform * local_pos);
+        let mut commands = Vec::new();
+        for pressed in [true, false] {
+            let output = run_frame(&ctx, &mut app, &mut frame, vec![
+                egui::Event::PointerMoved(copy_pos),
+                egui::Event::PointerButton {
+                    pos: copy_pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+                },
+            ]);
+            commands.extend(output.platform_output.commands);
+        }
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        commands.extend(output.platform_output.commands);
+        assert!(commands.iter()
+            .any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "My note")));
+        assert_eq!(app.tabs[0].text, "My note");
     }
 
     #[test]
