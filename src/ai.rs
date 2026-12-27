@@ -2,8 +2,8 @@
 //!
 //! The Copilot runtime is hosted **in-process**: the SDK loads the runtime library into
 //! NoteVibe's own process, so no `copilot.exe` child process is ever spawned. Nothing runs at
-//! startup: the async runtime, the SDK client and the runtime library are created on a
-//! background thread at the first AI action.
+//! startup by default: the async runtime, SDK client and runtime library are created on a
+//! background thread at the first AI action, or warmed after the first frame when opted in.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -18,7 +18,7 @@ use copilot_sdk::{
 use eframe::egui;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::{creds, doc, startup};
+use crate::{creds, doc, proactive, startup};
 
 const SYSTEM_PROMPT: &str = "You are the writing assistant built into NoteVibe, a minimal \
 notepad. The user selected some text and gave an instruction. Apply the instruction to the text \
@@ -102,6 +102,11 @@ pub fn clean_output(raw: &str, original: &str) -> String {
 }
 
 pub enum Command {
+    Warmup,
+    Analyze {
+        id: u64,
+        original: String,
+    },
     Run {
         id: u64,
         prompt: String,
@@ -116,8 +121,10 @@ pub enum Command {
 pub enum Event {
     Starting,
     Ready(String),
+    WarmupFailed { message: String },
     Delta { id: u64, text: String },
     Done { id: u64, text: String },
+    Idea { id: u64, idea: Option<proactive::Idea> },
     Failed { id: u64, message: String },
 }
 
@@ -169,6 +176,13 @@ impl Ai {
     pub fn try_recv(&self) -> Option<Event> {
         self.events.try_recv().ok()
     }
+
+    #[cfg(test)]
+    pub fn mock() -> (Self, UnboundedReceiver<Command>, mpsc::Sender<Event>) {
+        let (commands, command_rx) = unbounded_channel();
+        let (event_tx, events) = mpsc::channel();
+        (Self { commands, events }, command_rx, event_tx)
+    }
 }
 
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
@@ -182,57 +196,80 @@ fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
 
 async fn worker(mut commands: UnboundedReceiver<Command>, sink: Sink) {
     let mut engine: Option<Engine> = None;
-    let mut current: Option<(u64, tokio::task::JoinHandle<()>)> = None;
+    let mut current: Option<(u64, tokio::sync::oneshot::Sender<()>)> = None;
     while let Some(command) = commands.recv().await {
-        match command {
-            Command::Cancel { id } => {
-                if let Some((running, handle)) = current.take() {
-                    if running == id {
-                        handle.abort();
-                    } else {
-                        current = Some((running, handle));
-                    }
+        if let Command::Cancel { id } = command {
+            if let Some((running, cancel)) = current.take() {
+                if running == id {
+                    let _ = cancel.send(());
+                } else {
+                    current = Some((running, cancel));
                 }
             }
-            Command::Run {
-                id,
-                prompt,
-                original,
-                internet_search,
-            } => {
-                if let Some((_, handle)) = current.take() {
-                    handle.abort();
+            continue;
+        }
+        let (id, prompt, original, internet_search, analysis) = match command {
+            Command::Warmup => (0, String::new(), String::new(), false, false),
+            Command::Analyze { id, original } => {
+                let prompt = format!("Evaluate this note and qualify whether an idea is really helpful:\n{}",
+                    serde_json::json!({ "note": original }));
+                (id, prompt, original, false, true)
+            }
+            Command::Run { id, prompt, original, internet_search } =>
+                (id, prompt, original, internet_search, false),
+            Command::Cancel { .. } => unreachable!(),
+        };
+        if engine.is_none() {
+            sink.send(Event::Starting);
+            match Engine::start().await {
+                Ok(started) => {
+                    sink.send(Event::Ready(started.describe()));
+                    engine = Some(started);
                 }
-                if engine.is_none() {
-                    sink.send(Event::Starting);
-                    match Engine::start().await {
-                        Ok(started) => {
-                            sink.send(Event::Ready(started.describe()));
-                            engine = Some(started);
-                        }
-                        Err(message) => {
-                            startup::log(&message);
-                            sink.send(Event::Failed { id, message });
-                            continue;
-                        }
-                    }
-                }
-                let Some(backend) = engine.as_ref().map(|e| e.backend.clone()) else {
+                Err(message) => {
+                    startup::log(&message);
+                    sink.send(if id == 0 {
+                        Event::WarmupFailed { message }
+                    } else {
+                        Event::Failed { id, message }
+                    });
                     continue;
-                };
-                let task_sink = sink.clone();
-                let handle = tokio::spawn(async move {
-                    let event = match transform(
-                        &backend, id, &prompt, &original, internet_search, &task_sink,
-                    ).await {
-                        Ok(text) => Event::Done { id, text },
-                        Err(message) => Event::Failed { id, message },
-                    };
-                    task_sink.send(event);
-                });
-                current = Some((id, handle));
+                }
             }
         }
+        if id == 0 {
+            continue;
+        }
+        if let Some((_, cancel)) = current.take() {
+            let _ = cancel.send(());
+        }
+        let Some(backend) = engine.as_ref().map(|e| e.backend.clone()) else {
+            continue;
+        };
+        let task_sink = sink.clone();
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let request = Request {
+                id, prompt: &prompt, original: &original, internet_search, analysis,
+            };
+            let event = match request_text(&backend, request, &task_sink, Some(cancelled)).await {
+                Ok(None) => return,
+                Ok(Some(text)) if analysis => match proactive::parse(&text, &original) {
+                    Ok(idea) => Event::Idea { id, idea },
+                    Err(message) => {
+                        startup::log(&message);
+                        Event::Failed { id, message }
+                    }
+                },
+                Ok(Some(text)) => Event::Done { id, text },
+                Err(message) => Event::Failed { id, message },
+            };
+            task_sink.send(event);
+        });
+        current = Some((id, cancel));
+    }
+    if let Some((_, cancel)) = current {
+        let _ = cancel.send(());
     }
 }
 
@@ -414,18 +451,43 @@ async fn transform(
     internet_search: bool,
     sink: &Sink,
 ) -> Result<String, String> {
+    request_text(backend, Request {
+        id, prompt, original, internet_search, analysis: false,
+    }, sink, None).await?
+        .ok_or_else(|| "AI request cancelled.".into())
+}
+
+struct Request<'a> {
+    id: u64,
+    prompt: &'a str,
+    original: &'a str,
+    internet_search: bool,
+    analysis: bool,
+}
+
+async fn request_text(
+    backend: &Backend,
+    request: Request<'_>,
+    sink: &Sink,
+    cancelled: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> Result<Option<String>, String> {
+    let Request { id, prompt, original, internet_search, analysis } = request;
+    let mut options = session_options(&backend.home, backend.model.as_deref(), internet_search);
+    if analysis {
+        options = options.with_system_message(
+            SystemMessageConfig::new().with_mode("replace").with_content(proactive::SYSTEM_PROMPT),
+        );
+    }
     let session = backend
         .client
-        .create_session(session_options(
-            &backend.home, backend.model.as_deref(), internet_search,
-        ))
+        .create_session(options)
         .await
         .map_err(|e| friendly(&e))?;
     let mut events = session.subscribe();
     let delta_sink = sink.clone();
     let forward = tokio::spawn(async move {
         while let Ok(event) = events.recv().await {
-            if event.event_type == "assistant.message_delta"
+            if !analysis && event.event_type == "assistant.message_delta"
                 && event.agent_id.as_deref().is_none_or(str::is_empty)
                 && let Some(text) = event.data.get("deltaContent").and_then(|v| v.as_str())
             {
@@ -436,24 +498,40 @@ async fn transform(
             }
         }
     });
-    let reply = session
-        .send_and_wait(MessageOptions::new(prompt).with_wait_timeout(ANSWER_TIMEOUT))
-        .await;
+    let cancellation = async {
+        match cancelled {
+            Some(rx) => { let _ = rx.await; }
+            None => std::future::pending::<()>().await,
+        }
+    };
+    let reply = tokio::select! {
+        biased;
+        () = cancellation => None,
+        reply = session.send_and_wait(MessageOptions::new(prompt).with_wait_timeout(ANSWER_TIMEOUT)) => Some(reply),
+    };
     forward.abort();
+    if reply.is_none() && let Err(error) = session.abort().await {
+        startup::log(&format!("cancelling AI session failed: {error}"));
+    }
     let session_id = session.id().clone();
-    let _ = session.disconnect().await;
-    let _ = backend.client.delete_session(&session_id).await;
+    if let Err(error) = session.disconnect().await {
+        startup::log(&format!("disconnecting AI session failed: {error}"));
+    }
+    if let Err(error) = backend.client.delete_session(&session_id).await {
+        startup::log(&format!("deleting AI session failed: {error}"));
+    }
+    let Some(reply) = reply else { return Ok(None); };
     let reply = reply.map_err(|e| friendly(&e))?;
     let content = reply
         .as_ref()
         .and_then(|event| event.data.get("content"))
         .and_then(|v| v.as_str())
         .unwrap_or_default();
-    let text = clean_output(content, original);
+    let text = clean_output(content, if analysis { "" } else { original });
     if text.trim().is_empty() {
         return Err("Copilot returned an empty answer.".to_owned());
     }
-    Ok(text)
+    Ok(Some(text))
 }
 
 fn friendly(error: &copilot_sdk::Error) -> String {

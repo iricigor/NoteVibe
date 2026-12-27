@@ -16,6 +16,26 @@ const BODY: Color32 = Color32::from_rgb(0x28, 0x25, 0x34);
 const LAVENDER: Color32 = Color32::from_rgb(0xA9, 0x92, 0xD4);
 const PAPER: Color32 = Color32::from_rgb(0xF5, 0xEF, 0xFF);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdeaBadge {
+    Lightbulb,
+    Exclamation,
+    Sparkle,
+}
+
+impl IdeaBadge {
+    pub fn random() -> Self {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.subsec_nanos());
+        match seed % 3 {
+            0 => Self::Lightbulb,
+            1 => Self::Exclamation,
+            _ => Self::Sparkle,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pose {
     Hidden,
@@ -36,6 +56,46 @@ pub struct InkSprite {
 impl InkSprite {
     pub fn edited(&mut self) {
         self.edited = true;
+    }
+
+    pub fn paint_idea(&mut self, ui: &Ui, rect: Rect, badge: IdeaBadge) {
+        let motion = *self.motion.get_or_insert_with(animations_enabled);
+        let now = ui.input(|i| i.time) as f32;
+        let bounce = if motion { (now * 3.0).sin() } else { 0.0 };
+        let center = rect.right_top() + vec2(-17.0, 18.0 - bounce * 2.0);
+        let painter = ui.painter();
+        let color = crate::theme::palette(ui.ctx()).accent;
+        painter.circle_filled(center, 15.0, color);
+        let ink = crate::theme::accent_text(ui.ctx());
+        let stroke = Stroke::new(1.8, ink);
+        match badge {
+            IdeaBadge::Lightbulb => {
+                let top = center - vec2(0.0, 3.0);
+                painter.circle_stroke(top, 5.0, stroke);
+                painter.line_segment([center + vec2(-3.0, 3.0), center + vec2(3.0, 3.0)], stroke);
+                painter.line_segment([center + vec2(-2.0, 6.0), center + vec2(2.0, 6.0)], stroke);
+                for direction in [vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(0.0, -1.0)] {
+                    painter.line_segment([top + direction * 8.0, top + direction * 10.0], stroke);
+                }
+            }
+            IdeaBadge::Exclamation => {
+                painter.line_segment([center - vec2(bounce, 7.0), center + vec2(bounce, 2.0)], stroke);
+                painter.circle_filled(center + vec2(0.0, 6.0), 1.5, ink);
+            }
+            IdeaBadge::Sparkle => {
+                let radius = 7.5 + bounce;
+                painter.add(Shape::convex_polygon(
+                    vec![center - vec2(0.0, radius), center + vec2(2.0, -2.0),
+                        center + vec2(radius, 0.0), center + vec2(2.0, 2.0),
+                        center + vec2(0.0, radius), center + vec2(-2.0, 2.0),
+                        center - vec2(radius, 0.0), center + vec2(-2.0, -2.0)],
+                    ink, Stroke::NONE,
+                ));
+            }
+        }
+        if motion {
+            ui.ctx().request_repaint_after(FRAME);
+        }
     }
 
     fn click(&mut self, now: f64) {
