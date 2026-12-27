@@ -15,7 +15,7 @@ use eframe::egui::{
 };
 
 use crate::ai::{self, Action};
-use crate::doc::{self, AiUndo, AutosaveSettings, Mode, Session, Tab, TabMeta, Workflow};
+use crate::doc::{self, AiUndo, AutosaveSettings, Mode, SaveState, Session, Tab, TabMeta, Workflow};
 use crate::ink_sprite::InkSprite;
 use crate::markdown;
 use crate::startup::{self, Milestones};
@@ -1016,12 +1016,13 @@ impl NoteVibe {
                 self.notes_anchor = notes_rect;
                 let title = self.tabs[self.active].title();
                 let dirty = self.tabs[self.active].is_dirty();
+                let save_state = self.tabs[self.active].save_state();
                 let response = ui.put(notes_rect, egui::Button::new("")
                     .fill(if self.notes_open { colors.hover } else { colors.title })
                     .stroke(Stroke::new(1.0, colors.hairline))
                     .selected(self.notes_open));
                 response.widget_info(|| egui::WidgetInfo::labeled(
-                    egui::Role::Button, true, format!("Switch note: {title}"),
+                    egui::Role::Button, true, format!("Switch note: {title}\n{}", save_state.tooltip()),
                 ));
                 let galley = elided(ui.painter(), &title, FontId::proportional(13.0),
                     colors.ink, (notes_rect.width() - if dirty { 46.0 } else { 34.0 }).max(1.0));
@@ -1032,7 +1033,11 @@ impl NoteVibe {
                 if dirty {
                     ui.painter().circle_filled(
                         pos2(notes_rect.right() - 28.0, notes_rect.center().y),
-                        2.5, colors.accent,
+                        2.5, if save_state == SaveState::SavedUnnamed {
+                            colors.accent.gamma_multiply(0.4)
+                        } else {
+                            colors.accent
+                        },
                     );
                 }
                 let chevron_y = if self.notes_open { -2.0 } else { 2.0 };
@@ -1053,8 +1058,7 @@ impl NoteVibe {
                     self.input = None;
                     self.focus_editor = !self.notes_open;
                 }
-                response.on_hover_text(format!("Switch note\n{title}{}",
-                    if dirty { "\nUnsaved changes" } else { "" }));
+                response.on_hover_text(format!("Switch note\n{title}\n{}", save_state.tooltip()));
                 self.more_anchor = more_rect;
                 let response = ui.put(more_rect, egui::Button::new("\u{2026}")
                     .selected(self.more_open).frame_when_inactive(self.more_open));
@@ -2407,14 +2411,33 @@ impl NoteVibe {
         if now >= self.autosave_due {
             self.autosave_due = now + Duration::from_secs(u64::from(self.autosave.seconds));
             let mut error = None;
+            let mut saved_draft = false;
             for index in 0..self.tabs.len() {
                 let tab = &self.tabs[index];
-                if tab.loaded && tab.is_dirty()
-                    && let Some(path) = tab.meta.path.clone()
-                    && !self.save_to_path(index, path)
-                {
-                    error = self.status.take();
+                if !tab.loaded || tab.save_state() != SaveState::Unsaved {
+                    continue;
                 }
+                if let Some(path) = tab.meta.path.clone() {
+                    if !self.save_to_path(index, path) {
+                        error = self.status.take();
+                    }
+                } else {
+                    let tab = &mut self.tabs[index];
+                    match tab.sync_backup() {
+                        Ok(()) => {
+                            tab.saved_rev = Some(tab.rev);
+                            saved_draft = true;
+                        }
+                        Err(e) => {
+                            let message = format!("Could not save unnamed draft {}: {e}", tab.title());
+                            startup::log(&message);
+                            error = Some(StatusMsg::error(message));
+                        }
+                    }
+                }
+            }
+            if saved_draft {
+                self.persist_now();
             }
             if let Some(error) = error {
                 self.status = Some(error);
@@ -2446,7 +2469,9 @@ impl NoteVibe {
             return;
         }
         for tab in &mut self.tabs {
-            tab.sync_backup();
+            if let Err(e) = tab.sync_backup() {
+                startup::log(&format!("backup of tab {} failed: {e}", tab.meta.id));
+            }
         }
         let mut tabs: Vec<TabMeta> = Vec::new();
         for tab in &mut self.tabs {
@@ -3341,8 +3366,12 @@ mod tests {
         });
         app.tabs[0].text = "Changed\nnote".into();
         app.tabs[0].rev += 1;
-        let mut untitled = Tab::new_untitled(2);
+        let draft_id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+        let mut untitled = Tab::new_untitled(draft_id);
         untitled.text = "Untitled draft".into();
+        untitled.rev += 1;
+        untitled.sync_backup().unwrap();
         app.tabs.push(untitled);
         let mut unloaded = Tab::from_previous(TabMeta { id: 3, path: Some(path.clone()), has_backup: true, ..TabMeta::default() });
         unloaded.text = "Must not overwrite the file".into();
@@ -3350,9 +3379,11 @@ mod tests {
         let due = app.autosave_due;
         app.autosave_if_due(&ctx, due - Duration::from_millis(1));
         assert_eq!(std::fs::read(&path).unwrap(), b"Original");
+        assert_eq!(app.tabs[1].save_state(), SaveState::Unsaved);
         app.autosave.enabled = false;
         app.autosave_if_due(&ctx, due);
         assert_eq!(std::fs::read(&path).unwrap(), b"Original");
+        assert_eq!(app.tabs[1].save_state(), SaveState::Unsaved);
         app.autosave.enabled = true;
         app.autosave.seconds = 11;
         app.autosave_if_due(&ctx, due);
@@ -3361,14 +3392,23 @@ mod tests {
         assert!(!app.tabs[0].is_dirty());
         assert!(app.tabs[1].is_dirty());
         assert!(app.tabs[1].meta.path.is_none());
+        assert_eq!(app.tabs[1].save_state(), SaveState::SavedUnnamed);
+        assert_eq!(doc::load_content(&app.tabs[1].meta).unwrap().text, "Untitled draft");
         assert!(!app.tabs[2].loaded);
         assert_eq!(app.autosave_due, due + Duration::from_secs(11));
         app.tabs[0].text = "Next edit".into();
         app.tabs[0].rev += 1;
+        app.tabs[1].text.push_str(" edited");
+        app.tabs[1].rev += 1;
+        assert_eq!(app.tabs[1].save_state(), SaveState::Unsaved);
         app.autosave_if_due(&ctx, due + Duration::from_secs(10));
         assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(app.tabs[1].save_state(), SaveState::Unsaved);
         app.autosave_if_due(&ctx, due + Duration::from_secs(11));
         assert!(!app.tabs[0].is_dirty());
+        assert_eq!(app.tabs[1].save_state(), SaveState::SavedUnnamed);
+        assert_eq!(doc::load_content(&app.tabs[1].meta).unwrap().text, "Untitled draft edited");
+        doc::delete_backup(draft_id);
         std::fs::remove_file(path).unwrap();
     }
 
@@ -3384,6 +3424,26 @@ mod tests {
         let status = app.status.as_ref().unwrap();
         assert!(status.error);
         assert!(status.text.starts_with("Could not save "));
+    }
+
+    #[test]
+    fn failed_unnamed_autosave_does_not_show_a_saved_draft() {
+        let (ctx, mut app, _) = headless_app();
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+        let blocked_backup = doc::data_dir().join("tabs").join(format!("{id}.txt"));
+        std::fs::create_dir_all(&blocked_backup).unwrap();
+        app.tabs[0] = Tab::new_untitled(id);
+        app.tabs[0].text = "Keep this unnamed draft".into();
+        app.tabs[0].rev += 1;
+        app.autosave_if_due(&ctx, app.autosave_due);
+        assert_eq!(app.tabs[0].save_state(), SaveState::Unsaved);
+        assert_eq!(app.tabs[0].saved_rev, None);
+        assert!(!app.tabs[0].meta.has_backup);
+        let status = app.status.as_ref().unwrap();
+        assert!(status.error);
+        assert!(status.text.starts_with("Could not save unnamed draft "));
+        std::fs::remove_dir(blocked_backup).unwrap();
     }
 
     #[test]
