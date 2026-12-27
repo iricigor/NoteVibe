@@ -13,6 +13,7 @@ mod file_associations;
 mod grouping;
 mod icon;
 mod ink_sprite;
+mod proactive;
 mod markdown;
 mod startup;
 mod textio;

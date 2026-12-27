@@ -16,7 +16,8 @@ use eframe::egui::{
 
 use crate::ai::{self, Action};
 use crate::doc::{self, AiUndo, AutosaveSettings, Mode, SaveState, Session, Tab, TabMeta, Workflow};
-use crate::ink_sprite::InkSprite;
+use crate::ink_sprite::{IdeaBadge, InkSprite};
+use crate::proactive::{self, Idea, Target};
 use crate::markdown;
 use crate::startup::{self, Milestones};
 use crate::textio;
@@ -70,6 +71,12 @@ struct AiOp {
     original: String,
     text: String,
     done: bool,
+}
+
+struct WritingIdea {
+    target: Target,
+    idea: Idea,
+    badge: IdeaBadge,
 }
 
 enum AiState {
@@ -258,6 +265,7 @@ pub struct NoteVibe {
     ai_internet_search: bool,
     ai_grouping_suggestions: bool,
     grouping: crate::grouping::Grouping,
+    ai_proactive: bool,
     show_line_numbers: bool,
     text_size: f32,
     autosave_due: Instant,
@@ -298,6 +306,10 @@ pub struct NoteVibe {
     selection: Option<Selection>,
     input: Option<PromptInput>,
     ink_sprite: InkSprite,
+    proactive_schedule: proactive::Schedule,
+    proactive_running: Option<(u64, Target)>,
+    writing_idea: Option<WritingIdea>,
+    idea_open: bool,
 
     focus_editor: bool,
     edge: Option<(ResizeDirection, CursorIcon)>,
@@ -342,6 +354,7 @@ impl NoteVibe {
             ai_internet_search: session.ai_internet_search,
             ai_grouping_suggestions: session.ai_grouping_suggestions,
             grouping: crate::grouping::Grouping::default(),
+            ai_proactive: session.ai_proactive,
             show_line_numbers: session.show_line_numbers,
             text_size: session.text_size.filter(|size| size.is_finite())
                 .unwrap_or(markdown::BODY_SIZE).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE),
@@ -384,6 +397,10 @@ impl NoteVibe {
             selection: None,
             input: None,
             ink_sprite: InkSprite::default(),
+            proactive_schedule: proactive::Schedule::default(),
+            proactive_running: None,
+            writing_idea: None,
+            idea_open: false,
             focus_editor: true,
             edge: None,
             status: None,
@@ -493,6 +510,10 @@ impl NoteVibe {
             match event {
                 ai::Event::Starting => self.ai_state = AiState::Starting,
                 ai::Event::Ready(description) => self.ai_state = AiState::Ready(description),
+                ai::Event::WarmupFailed { message } => {
+                    self.ai_state = AiState::Unavailable(message.clone());
+                    self.status = Some(StatusMsg::error(message));
+                }
                 ai::Event::Delta { id, text } => {
                     if let Some(op) = &mut self.op
                         && op.id == id
@@ -509,7 +530,15 @@ impl NoteVibe {
                         op.done = true;
                     }
                 }
+                ai::Event::Idea { id, idea } => self.receive_idea(id, idea),
                 ai::Event::Failed { id, message } => {
+                    let proactive_failure = self.proactive_running.is_some_and(|(running, _)| running == id || id == 0);
+                    if proactive_failure {
+                        self.proactive_running = None;
+                    }
+                    if id != 0 && !proactive_failure && !self.op.as_ref().is_some_and(|op| op.id == id) {
+                        continue;
+                    }
                     if let Some(op) = self.op.take_if(|op| op.id == id || id == 0) {
                         self.restore_selection(ctx, &Selection {
                             tab_id: op.tab_id,
@@ -523,6 +552,105 @@ impl NoteVibe {
                 }
             }
         }
+    }
+
+    fn active_target(&self) -> Target {
+        let tab = &self.tabs[self.active];
+        Target { tab_id: tab.meta.id, revision: tab.rev }
+    }
+
+    fn cancel_proactive(&mut self) {
+        if let Some((id, _)) = self.proactive_running.take()
+            && let Some(worker) = &self.ai
+        {
+            let _ = worker.send(ai::Command::Cancel { id });
+        }
+        self.writing_idea = None;
+        self.idea_open = false;
+    }
+
+    fn receive_idea(&mut self, id: u64, idea: Option<Idea>) {
+        let Some((_, target)) = self.proactive_running.take_if(|(running, _)| *running == id) else {
+            return;
+        };
+        if self.ai_proactive && self.active_target() == target && self.op.is_none() {
+            self.writing_idea = idea.map(|idea| WritingIdea {
+                target, idea, badge: IdeaBadge::random(),
+            });
+        }
+    }
+
+    fn proactive_tick(&mut self, ctx: &egui::Context, now: Instant) {
+        let target = self.active_target();
+        if !self.ai_proactive {
+            self.cancel_proactive();
+            self.proactive_schedule.clear();
+            return;
+        }
+        if self.proactive_running.is_some_and(|(_, running)| running != target)
+            || self.writing_idea.as_ref().is_some_and(|idea| idea.target != target)
+        {
+            self.cancel_proactive();
+        }
+        if !self.first_frame_done || self.exit_after_first_frame || self.settings_open
+            || self.op.is_some() || self.proactive_running.is_some()
+            || self.writing_idea.is_some() || self.hub_open || self.input.is_some()
+            || !ctx.input(|i| i.viewport().focused.unwrap_or(true))
+        {
+            return;
+        }
+        // Opting in warms the runtime after the first frame, without sending note text.
+        if self.ai.is_none() && matches!(self.ai_state, AiState::Off) {
+            if !self.ensure_ai(ctx) {
+                return;
+            }
+            if let Some(worker) = &self.ai
+                && !worker.send(ai::Command::Warmup)
+            {
+                self.ai = None;
+                self.status = Some(StatusMsg::error("AI worker stopped \u{2014} try again"));
+                return;
+            }
+        }
+        if !matches!(self.ai_state, AiState::Ready(_)) {
+            return;
+        }
+        let text = &self.tabs[self.active].text;
+        let Some(due) = self.proactive_schedule.due(target, text, now) else { return; };
+        if due > now {
+            ctx.request_repaint_after(due - now);
+            return;
+        }
+        if !self.ensure_ai(ctx) {
+            self.proactive_schedule.started(now);
+            return;
+        }
+        self.next_request += 1;
+        let id = self.next_request;
+        let original = self.tabs[self.active].text.clone();
+        if self.ai.as_ref().is_some_and(|worker| worker.send(ai::Command::Analyze { id, original })) {
+            self.proactive_running = Some((id, target));
+        } else {
+            self.ai = None;
+            self.status = Some(StatusMsg::error("AI worker stopped \u{2014} try again"));
+        }
+        self.proactive_schedule.started(now);
+    }
+
+    fn ensure_ai(&mut self, ctx: &egui::Context) -> bool {
+        if self.ai.is_none() {
+            match ai::Ai::spawn(ctx.clone()) {
+                Ok(worker) => self.ai = Some(worker),
+                Err(e) => {
+                    let message = format!("AI unavailable: {e}");
+                    startup::log(&message);
+                    self.ai_state = AiState::Unavailable(message.clone());
+                    self.status = Some(StatusMsg::error(message));
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1634,7 +1762,7 @@ impl NoteVibe {
     fn show_settings(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let colors = theme::palette(&ctx);
-        let previous = (self.workflow, self.design_style, self.autosave, self.ai_internet_search, self.ai_grouping_suggestions);
+        let previous = (self.workflow, self.design_style, self.autosave, self.ai_internet_search, self.ai_proactive, self.ai_grouping_suggestions);
         let widgets = &mut ui.visuals_mut().widgets;
         widgets.inactive.weak_bg_fill = colors.title;
         widgets.inactive.bg_fill = colors.title;
@@ -1694,15 +1822,23 @@ impl NoteVibe {
                 });
             });
         });
-        if previous != (self.workflow, self.design_style, self.autosave, self.ai_internet_search, self.ai_grouping_suggestions) {
+        if previous != (self.workflow, self.design_style, self.autosave, self.ai_internet_search, self.ai_proactive, self.ai_grouping_suggestions) {
             if previous.1 != self.design_style {
                 theme::install(&ctx, self.appearance, self.design_style);
             }
             if previous.2 != self.autosave {
                 self.autosave_due = Instant::now() + Duration::from_secs(u64::from(self.autosave.seconds));
             }
-            if previous.4 != self.ai_grouping_suggestions {
+            if previous.5 != self.ai_grouping_suggestions {
                 self.grouping.reset();
+            }
+            if previous.4 != self.ai_proactive {
+                self.cancel_proactive();
+                self.proactive_schedule.clear();
+                if self.ai_proactive && matches!(self.ai_state, AiState::Unavailable(_)) {
+                    self.ai = None;
+                    self.ai_state = AiState::Off;
+                }
             }
             self.schedule_persist();
         }
@@ -1767,7 +1903,12 @@ impl NoteVibe {
         ui.small("Lets Copilot search the web and read web pages for new requests. Search queries may include text from your note. Off by default.");
         ui.checkbox(&mut self.ai_grouping_suggestions, "Suggest groups while browsing recent notes");
         ui.small("Off by default. After deliberate clicks or scrolling in the note chooser, Copilot may analyze visible titles in the background. No note contents or paths are sent. Click the idea badge to see advice; notes are never reorganized.");
-        ui.small("Copilot starts only for submitted AI actions or opted-in grouping analysis after browsing.");
+        ui.small("Grouping analysis starts only after opted-in browsing, independently of writing ideas.");
+        ui.checkbox(&mut self.ai_proactive, "Offer proactive writing ideas");
+        ui.small("Off by default. After you edit and pause for 5 seconds, Copilot may analyze the active note (24-16,000 characters). Note text is sent to Copilot automatically; background ideas never use internet search.");
+        ui.small("Examples: clarify an awkward sentence, flag a request missing a deadline, or offer translation when languages appear accidentally mixed. Intentional bilingual text, names and code should be left alone.");
+        ui.small("Copilot asks whether an idea is really helpful first. Only a qualified idea gets a lightbulb, exclamation or sparkle badge on the ink companion. Click to read it; your note never changes automatically.");
+        ui.small("At most one background analysis per minute, only after edits. Turning this off cancels pending analysis and clears ideas. Copilot otherwise starts only when you submit an AI action; opting in also warms it after the first frame.");
         settings_section(ui, "Default app", "Open your text and Markdown files in NoteVibe.");
         ui.small("Use NoteVibe for .txt and .md files. Confirm each extension in Windows Settings.");
         if ui.button("Choose defaults in Windows").clicked() {
@@ -1811,11 +1952,58 @@ impl NoteVibe {
                 ui.set_min_size(self.hub_anchor.size());
                 if let Some(response) = self.ink_sprite.show(ui, self.hub_anchor) {
                     clicked = response.clicked();
-                    response.on_hover_text(format!("AI commands (Ctrl+K)\n{}", self.ai_tooltip()));
+                    if let Some(idea) = &self.writing_idea {
+                        self.ink_sprite.paint_idea(ui, self.hub_anchor, idea.badge);
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Writing idea"));
+                        response.on_hover_text("A writing idea is ready. Click to read it.");
+                    } else {
+                        response.on_hover_text(format!("AI commands (Ctrl+K)\n{}", self.ai_tooltip()));
+                    }
                 }
             });
         if clicked {
-            self.toggle_hub();
+            if self.writing_idea.is_some() {
+                self.idea_open = !self.idea_open;
+                self.hub_open = false;
+            } else {
+                self.toggle_hub();
+            }
+        }
+    }
+
+    fn show_writing_idea(&mut self, ctx: &egui::Context) {
+        if !self.idea_open { return; }
+        let Some(writing) = &self.writing_idea else { return; };
+        let mut open = true;
+        let (mut dismiss, mut translate) = (false, false);
+        egui::Window::new("Writing idea")
+            .id(Id::unique("nv-writing-idea"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(&writing.idea.title).strong());
+                ui.label(&writing.idea.detail);
+                ui.small(&writing.idea.reason);
+                ui.horizontal(|ui| {
+                    if writing.idea.kind == proactive::Kind::Translate {
+                        translate = ui.button("Review translation").clicked();
+                    }
+                    if ui.button("Copy idea").clicked() {
+                        ctx.copy_text(format!("{}\n{}", writing.idea.title, writing.idea.detail));
+                    }
+                    dismiss = ui.button("Dismiss").clicked();
+                });
+                ui.small("A suggestion, not a verified fact. Your note has not been changed.");
+            });
+        if translate {
+            let Some(language) = writing.idea.target_language.clone() else { return; };
+            let selection = hub_target(&self.tabs[self.active], None);
+            self.start_ai(ctx, selection, Action::Translate(language));
+        } else if dismiss || !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.writing_idea = None;
+            self.idea_open = false;
         }
     }
 
@@ -2503,6 +2691,8 @@ impl NoteVibe {
                 tab.meta.md_auto = true;
             }
         }
+        self.cancel_proactive();
+        self.proactive_schedule.edited(self.active_target(), Instant::now());
         self.schedule_persist();
     }
 
@@ -2541,6 +2731,11 @@ impl NoteVibe {
     }
 
     fn handle_ai_keys(&mut self, ctx: &egui::Context) {
+        if self.idea_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.idea_open = false;
+            self.writing_idea = None;
+            return;
+        }
         if self.op.is_some() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.reject_ai(ctx);
@@ -2866,6 +3061,8 @@ impl NoteVibe {
             self.status = Some(StatusMsg::info("Accept or reject the current AI suggestion first"));
             return;
         }
+        self.cancel_proactive();
+        self.proactive_schedule.clear();
         self.hub_open = false;
         self.selection = None;
         self.input = None;
@@ -2876,14 +3073,8 @@ impl NoteVibe {
         if original.trim().is_empty() && !matches!(action, Action::Ask(_)) {
             return;
         }
-        if self.ai.is_none() {
-            match ai::Ai::spawn(ctx.clone()) {
-                Ok(worker) => self.ai = Some(worker),
-                Err(e) => {
-                    self.status = Some(StatusMsg::error(format!("AI unavailable: {e}")));
-                    return;
-                }
-            }
+        if !self.ensure_ai(ctx) {
+            return;
         }
         if let Action::Translate(language) = &action {
             self.translate_to.clone_from(language);
@@ -3107,6 +3298,7 @@ impl NoteVibe {
             autosave: self.autosave,
             ai_internet_search: self.ai_internet_search,
             ai_grouping_suggestions: self.ai_grouping_suggestions,
+            ai_proactive: self.ai_proactive,
             show_line_numbers: self.show_line_numbers,
             text_size: Some(self.text_size),
             tabs,
@@ -3123,6 +3315,7 @@ impl eframe::App for NoteVibe {
         self.startup_tick(&ctx);
         self.poll_ai(&ctx);
         self.poll_preload();
+        self.proactive_tick(&ctx, Instant::now());
         self.poll_updates();
         self.handle_dropped_files(&ctx);
         self.handle_shortcuts(&ctx, frame);
@@ -3142,6 +3335,7 @@ impl eframe::App for NoteVibe {
             self.show_companion(&ctx);
             self.show_grouping(&ctx);
             self.show_hub(&ctx);
+            self.show_writing_idea(&ctx);
         }
         self.show_file_menu(&ctx, frame);
         self.show_notes(&ctx, frame);
@@ -4042,6 +4236,163 @@ mod tests {
         assert_eq!(hub_target(&tab, Some(&other_tab)).range, 0..7);
         tab.text.clear();
         assert_eq!(hub_target(&tab, None).range, 0..0);
+    }
+
+    fn qualified_idea() -> Idea {
+        proactive::parse(
+            r#"{"helpful":true,"usefulness":9,"kind":"writing","title":"Name the deadline","detail":"Replace soon with a concrete date.","reason":"The recipient needs a deadline.","evidence":"Reply soon"}"#,
+            "Reply soon about the project proposal.",
+        ).unwrap().unwrap()
+    }
+
+    #[test]
+    fn proactive_analysis_waits_for_edits_and_idle_and_manual_actions_take_priority() {
+        let (ctx, mut app, _frame) = headless_app();
+        app.exit_after_first_frame = false;
+        app.ai_proactive = true;
+        app.tabs[0].text = "Reply soon about the project proposal.".into();
+        let (worker, mut commands, events) = ai::Ai::mock();
+        app.ai = Some(worker);
+        app.ai_state = AiState::Ready("Test".into());
+        let now = Instant::now();
+        app.proactive_tick(&ctx, now);
+        assert!(commands.try_recv().is_err()); // Opening a note is not an edit.
+        app.on_edited(None);
+        let target = app.active_target();
+        app.proactive_schedule.edited(target, now);
+        app.proactive_tick(&ctx, now + proactive::IDLE - Duration::from_millis(1));
+        assert!(commands.try_recv().is_err());
+        app.proactive_tick(&ctx, now + proactive::IDLE);
+        let request_id = match commands.try_recv().unwrap() {
+            ai::Command::Analyze { id, original } => {
+                assert_eq!(original, app.tabs[0].text);
+                id
+            }
+            _ => panic!("Expected background analysis"),
+        };
+        let selection = hub_target(&app.tabs[0], None);
+        app.start_ai(&ctx, selection, Action::Shorter);
+        assert!(matches!(commands.try_recv().unwrap(), ai::Command::Cancel { id } if id == request_id));
+        assert!(matches!(commands.try_recv().unwrap(), ai::Command::Run { .. }));
+        events.send(ai::Event::Idea { id: request_id, idea: Some(qualified_idea()) }).unwrap();
+        app.poll_ai(&ctx);
+        assert!(app.writing_idea.is_none());
+        assert!(app.op.is_some());
+    }
+
+    #[test]
+    fn ideas_are_discarded_on_revision_changes_tab_switches_and_opt_out() {
+        let (ctx, mut app, _frame) = headless_app();
+        app.ai_proactive = true;
+        app.tabs[0].text = "Reply soon about the project proposal.".into();
+        let target = app.active_target();
+        app.proactive_running = Some((10, target));
+        app.tabs[0].rev += 1;
+        app.receive_idea(10, Some(qualified_idea()));
+        assert!(app.writing_idea.is_none());
+        let target = app.active_target();
+        app.proactive_running = Some((11, target));
+        app.receive_idea(11, None);
+        assert!(app.writing_idea.is_none());
+        app.proactive_running = Some((12, target));
+        app.receive_idea(12, Some(qualified_idea()));
+        assert!(app.writing_idea.is_some());
+        assert!(!app.idea_open);
+        app.tabs.push(Tab::new_untitled(999));
+        app.active = 1;
+        app.proactive_tick(&ctx, Instant::now());
+        assert!(app.writing_idea.is_none());
+        let (worker, mut commands, _events) = ai::Ai::mock();
+        app.ai = Some(worker);
+        app.proactive_running = Some((13, app.active_target()));
+        app.ai_proactive = false;
+        app.proactive_tick(&ctx, Instant::now());
+        assert!(matches!(commands.try_recv().unwrap(), ai::Command::Cancel { id: 13 }));
+        assert!(app.proactive_running.is_none());
+    }
+
+    #[test]
+    fn every_idea_badge_waits_for_a_click_and_never_edits_the_note() {
+        for badge in [IdeaBadge::Lightbulb, IdeaBadge::Exclamation, IdeaBadge::Sparkle] {
+            let (ctx, mut app, mut frame) = headless_app();
+            app.ai_proactive = true;
+            app.tabs[0].text = "Reply soon about the project proposal.".into();
+            app.writing_idea = Some(WritingIdea {
+                target: app.active_target(), idea: qualified_idea(), badge,
+            });
+            for _ in 0..4 { run_frame(&ctx, &mut app, &mut frame, Vec::new()); }
+            let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+            assert!(!output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "Name the deadline")
+            }));
+            let companion = app.hub_anchor.center();
+            click(&ctx, &mut app, &mut frame, companion);
+            assert!(app.idea_open);
+            let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+            label_center(&output, "Name the deadline");
+            assert_eq!(app.tabs[0].text, "Reply soon about the project proposal.");
+            assert!(app.ai.is_none());
+            click(&ctx, &mut app, &mut frame, label_center(&output, "Dismiss"));
+            assert!(app.writing_idea.is_none());
+            assert!(!app.idea_open);
+        }
+    }
+
+    #[test]
+    fn translation_idea_requires_a_click_then_uses_existing_review_workflow() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.ai_proactive = true;
+        let original = "Please reply mañana about the project.";
+        app.tabs[0].text = original.into();
+        let mut idea = qualified_idea();
+        idea.kind = proactive::Kind::Translate;
+        idea.target_language = Some("English".into());
+        app.writing_idea = Some(WritingIdea {
+            target: app.active_target(), idea, badge: IdeaBadge::Lightbulb,
+        });
+        let (worker, mut commands, _events) = ai::Ai::mock();
+        app.ai = Some(worker);
+        app.ai_state = AiState::Ready("Test".into());
+        for _ in 0..4 { run_frame(&ctx, &mut app, &mut frame, Vec::new()); }
+        assert!(commands.try_recv().is_err());
+        let companion = app.hub_anchor.center();
+        click(&ctx, &mut app, &mut frame, companion);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Review translation"));
+        assert!(matches!(commands.try_recv().unwrap(),
+            ai::Command::Run { prompt, original: sent, .. }
+                if prompt.contains("Translate the text into English.") && sent == original));
+        assert!(matches!(&app.op.as_ref().unwrap().action,
+            Action::Translate(language) if language == "English"));
+        assert!(app.writing_idea.is_none());
+        assert_eq!(app.tabs[0].text, original);
+    }
+
+    #[test]
+    fn proactive_setting_is_opt_in_persisted_and_describes_examples() {
+        let (ctx, mut app, mut frame) = headless_app();
+        assert!(!app.ai_proactive);
+        app.settings_open = true;
+        let checkbox = scroll_to_label(&ctx, &mut app, &mut frame, "Offer proactive writing ideas");
+        click(&ctx, &mut app, &mut frame, checkbox);
+        assert!(app.ai_proactive);
+        assert!(app.persist_due.is_some());
+        assert!(app.ai.is_none());
+        scroll_to_label(&ctx, &mut app, &mut frame,
+            "Examples: clarify an awkward sentence, flag a request missing a deadline, or offer translation when languages appear accidentally mixed. Intentional bilingual text, names and code should be left alone.");
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("missing a deadline"))
+        }));
+        let session: Session = serde_json::from_str(r#"{"ai_proactive":true}"#).unwrap();
+        let restored = NoteVibe::new(
+            &eframe::CreationContext::_new_kittest(ctx), LaunchOptions {
+                files: Vec::new(), native_frame: false, startup_log: false,
+                exit_after_first_frame: true, main_ms: None,
+            }, session,
+        );
+        assert!(restored.ai_proactive);
+        assert!(restored.ai.is_none());
     }
 
     #[test]

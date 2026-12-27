@@ -50,7 +50,7 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   expressive ink sprite. Click it to open AI commands, with a brief acknowledgment
   animation. Hovering gently opens its eyes without a background highlight.
   Windows' animation-effects setting is respected; Copilot itself loads only for
-  a submitted AI action or qualified, opted-in grouping analysis.
+  a submitted AI action, opted-in proactive writing ideas, or qualified, opted-in grouping analysis.
 - **Quiet, modern chrome.** System-font controls and native, code-drawn surfaces. Paper's
   serif and Mono's fixed-width document fonts are loaded after the first frame. The sun/moon
   button at the top right switches directly between light and dark appearance; the choice is remembered.
@@ -60,8 +60,25 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
 - **One compact command hub.** Click the **ink companion** at the bottom right (or press Ctrl+K) for an
   **Ask AI** field and selection actions. Without a selection,
   Ask uses the whole note, or creates new text in an empty note. Responses are reviewed before
-  replacing text. Opening the hub does not start Copilot; only submitting an AI action does.
+  replacing text. Opening the hub does not initiate an AI request.
   Menus are built on demand using native shapes, without blur or image assets.
+- **Optional, quiet writing ideas.** In **Settings → AI**, enable **Offer proactive writing
+  ideas** (off by default). After editing the active note and pausing for **5 seconds**,
+  Copilot checks whether one suggestion is genuinely helpful: clearer wording, a request
+  missing a deadline, or translation when languages appear accidentally mixed.
+  Names, code, quotations and intentionally bilingual writing should not trigger translation.
+  Only a positively qualified, text-grounded idea appears as a **lightbulb, exclamation or
+  sparkle badge**, chosen randomly, on the ink companion. Click it to read the idea; nothing
+  opens or edits your note automatically. **Copy idea** or **Dismiss** it; translation ideas
+  offer **Review translation**, using the existing accept/reject workflow.
+  Editing again, switching notes or starting a manual AI action clears stale ideas.
+  Background analysis runs at most once per minute, only after edits, for active notes with
+  at least 24 non-padding characters and at most 16,000 total characters. It sends note text
+  to Copilot, never uses web search,
+  and never reads unopened notes. Turning the option off cancels pending analysis and
+  clears its badge. With this option enabled, the runtime also warms in the background
+  after the first frame, without sending note text. Badge animations respect Windows'
+  animation-effects setting. These are AI suggestions, not verified facts.
 - **Everyday editing and search.** Right-click the editor or open **File menu → Edit**
   for **Undo / Cut / Copy / Paste / Delete / Find / Find next / Find previous / Select all**.
   Commands act on the note's selection, including whitespace, and text changes can be undone.
@@ -74,7 +91,7 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
 
 NoteVibe uses the official [Copilot SDK for Rust](https://github.com/microsoft/copilot-sdk/tree/main/rust)
 (`copilot-sdk` crate) and hosts the Copilot runtime **in-process**. The runtime library ships in
-`copilot-runtime\` next to `notevibe.exe` and loads only on the first AI action, so it never slows
+`copilot-runtime\` next to `notevibe.exe` and loads on the first AI action by default, so it never slows
 startup and no child `copilot.exe` process is started.
 
 Sign-in reuses what you already have, in this order: the `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or
