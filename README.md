@@ -46,7 +46,9 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
 - **Quiet, modern chrome.** System-font controls and native, code-drawn surfaces. Paper's
   serif and Mono's fixed-width document fonts are loaded after the first frame. The sun/moon
   button at the top right switches directly between light and dark appearance; the choice is remembered.
-  The hamburger menu at the top left provides **New / Open / Save / Save as / Close note / Settings**.
+  The compact hamburger menu at the top left groups **New / Open / Save / Save as / Close note**,
+  with **Edit** and **Help** submenus and **Settings** below. Menu rows share one alignment;
+  keyboard shortcuts stay visible beside file commands.
 - **One compact command hub.** Click the **ink companion** at the bottom right (or press Ctrl+K) for an
   **Ask AI** field and selection actions. Without a selection,
   Ask uses the whole note, or creates new text in an empty note. Responses are reviewed before
@@ -107,8 +109,8 @@ dot becomes pale blue and its tooltip says **Saved as an unnamed draft**. Editin
 turns the dot blue again; saving to a named file clears it. Recovery backups may be
 written sooner, independently of autosave.
 Settings also includes an **About NoteVibe** version link to this repository.
-Choose **File menu → Check for updates** (also available in Settings) to check the
-latest stable GitHub release and compare it with your installed version. **GitHub releases**
+Choose **File menu → Help → Check for updates** (also available in Settings) to check the
+latest stable GitHub release and compare it with your installed version. **Help → GitHub releases**
 opens the release history in your browser. Close the updates window with its close button,
 Escape or a click outside; an in-progress check or download continues in the background.
 When a newer version is available, click

@@ -1046,7 +1046,10 @@ impl NoteVibe {
                     self.input = None;
                     self.focus_editor = !self.file_open;
                 }
-                response.on_hover_text("File commands");
+                response.widget_info(|| egui::WidgetInfo::labeled(
+                    egui::Role::Button, true, "Main menu",
+                ));
+                response.on_hover_text("Main menu");
                 ui.painter().text(
                     pos2(bar.left() + 54.0, bar.center().y),
                     Align2::CENTER_CENTER,
@@ -1695,17 +1698,20 @@ impl NoteVibe {
             return;
         }
         let mut chosen = None;
+        let mut close = false;
+        let mut submenu_rect = Rect::NOTHING;
         let area = egui::Area::new(Id::unique("nv-file-commands"))
             .order(Order::Foreground)
+            .kind(egui::UiKind::Menu)
             .pivot(Align2::LEFT_TOP)
             .fixed_pos(self.file_anchor.left_bottom() + vec2(0.0, 8.0))
             .fade_in(false)
             .show(ctx, |ui| {
-                popover_frame(ctx).inner_margin(10).show(ui, |ui| {
-                    ui.set_min_width(200.0);
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.label("File");
-                    ui.separator();
+                popover_frame(ctx).inner_margin(6).show(ui, |ui| {
+                    ui.set_width(232.0);
+                    egui::containers::menu::menu_style(ui.style_mut());
+                    ui.spacing_mut().button_padding = vec2(8.0, 4.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
                     for (label, shortcut, action) in [
                         ("New", "Ctrl+N", TabAction::New),
                         ("Open...", "Ctrl+O", TabAction::Open),
@@ -1721,24 +1727,47 @@ impl NoteVibe {
                         }
                     }
                     ui.separator();
-                    ui.menu_button("Edit", |ui| self.edit_menu(ui));
+                    for label in ["Edit", "Help"] {
+                        let button = egui::Button::new(label)
+                            .right_text(egui::containers::menu::SubMenuButton::arrow_atom(None))
+                            .min_size(vec2(ui.available_width(), 28.0));
+                        let (_, submenu) = egui::containers::menu::SubMenuButton::from_button(button).ui(ui, |ui| {
+                            if label == "Edit" {
+                                self.edit_menu(ui);
+                            } else {
+                                ui.set_width(200.0);
+                                if ui.add(egui::Button::new("Check for updates")
+                                    .min_size(vec2(ui.available_width(), 28.0))).clicked()
+                                {
+                                    chosen = Some(TabAction::CheckUpdates);
+                                    ui.close();
+                                }
+                                if ui.add(egui::Button::new("GitHub releases")
+                                    .min_size(vec2(ui.available_width(), 28.0))).clicked()
+                                {
+                                    ctx.open_url(egui::OpenUrl::new_tab(updates::RELEASES_URL));
+                                    close = true;
+                                    ui.close();
+                                }
+                            }
+                        });
+                        if let Some(submenu) = submenu {
+                            submenu_rect = submenu_rect.union(submenu.response.rect);
+                        }
+                    }
                     ui.separator();
                     if ui.add(egui::Button::new("Settings").min_size(vec2(ui.available_width(), 28.0))).clicked() {
                         chosen = Some(TabAction::Settings);
                     }
-                    if ui.add(egui::Button::new("Check for updates").min_size(vec2(ui.available_width(), 28.0))).clicked() {
-                        chosen = Some(TabAction::CheckUpdates);
-                    }
-                    ui.hyperlink_to("GitHub releases", updates::RELEASES_URL);
                 });
             });
         if let Some(action) = chosen {
             self.file_open = false;
             self.focus_editor = true;
             self.apply(action, ctx, frame);
-        } else if self.edit_command.is_some() {
-            self.file_open = false;
-        } else if clicked_outside(ctx, area.response.rect, self.file_anchor) {
+        } else if close || self.edit_command.is_some()
+            || clicked_outside(ctx, area.response.rect.union(submenu_rect), self.file_anchor)
+        {
             self.file_open = false;
             self.focus_editor = true;
         }
@@ -3718,6 +3747,8 @@ mod tests {
         let menu = app.file_anchor.center();
         click(&ctx, &mut app, &mut frame, menu);
         let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Help"));
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
         label_center(&output, "GitHub releases");
         // Hold a fake in-flight check so this UI test never contacts GitHub.
         let (sender, receiver) = mpsc::channel();
@@ -4293,6 +4324,75 @@ mod tests {
         assert!(app.ai.is_none());
         assert!(!app.file_open);
         assert!(!app.hub_open);
+    }
+
+    #[test]
+    fn main_menu_is_compact_and_aligned_in_every_style_and_window_size() {
+        for design in DesignStyle::ALL {
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                for width in [360.0, 960.0] {
+                    let (ctx, mut app, mut frame) = headless_app();
+                    app.design_style = design;
+                    theme::install(&ctx, appearance, design);
+                    let size = vec2(width, 480.0);
+                    run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
+                    app.file_open = true;
+                    run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
+                    let output = run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
+                    let mut left = None;
+                    for label in ["New", "Open...", "Save", "Save as...", "Close note", "Edit", "Help", "Settings"] {
+                        let text = output.shapes.iter().find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(text) if text.galley.job.text == label => Some(text),
+                            _ => None,
+                        }).unwrap_or_else(|| panic!("Missing menu row: {label}"));
+                        let x = text.pos.x;
+                        assert!((x - *left.get_or_insert(x)).abs() < 1.0, "Misaligned {label}");
+                        assert!(text.pos.y + text.galley.size().y < 360.0);
+                    }
+                    for shortcut in ["Ctrl+N", "Ctrl+O", "Ctrl+S", "Ctrl+Shift+S", "Ctrl+W"] {
+                        let center = label_center(&output, shortcut);
+                        assert!(center.x < 260.0, "Menu grew with the window: {center:?}");
+                    }
+                    assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+                        egui::Shape::Text(text) if matches!(text.galley.job.text.as_str(),
+                            "Check for updates" | "GitHub releases" | "Undo")
+                    )));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn help_release_link_opens_browser_and_closes_main_menu() {
+        let (ctx, mut app, mut frame) = headless_app();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let menu = app.file_anchor.center();
+        click(&ctx, &mut app, &mut frame, menu);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Help"));
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let pos = label_center(&output, "GitHub releases");
+        for pressed in [true, false] {
+            let output = run_frame(&ctx, &mut app, &mut frame, vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            if pressed {
+                assert!(app.file_open, "Submenu clicks must not dismiss the parent early");
+            } else {
+                assert!(output.platform_output.commands.iter().any(|command| {
+                    matches!(command, egui::OutputCommand::OpenUrl(url) if url.url == updates::RELEASES_URL)
+                }));
+                assert!(!app.file_open);
+            }
+        }
+        assert!(app.update_worker.is_none());
+        assert!(app.ai.is_none());
     }
 
     #[test]
