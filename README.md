@@ -32,7 +32,7 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   The **…** menu contains **Save as** and **Close note**, using the same
   save/discard/cancel prompt as Ctrl+W. There is no second title row or ambiguous note count.
   Both workflows share this header; Escape or a click outside dismisses its menus.
-- **Optional line numbers.** Click **42** in the header to show or hide the editor's
+- **Optional line numbers.** Click **42** in the status bar to show or hide the editor's
   line-number gutter. The button is pale when off and solid when on; the choice is
   remembered across restarts. Numbers follow actual lines, not wrapped rows, and stay
   aligned while scrolling, including with Markdown styling.

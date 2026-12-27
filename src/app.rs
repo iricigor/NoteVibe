@@ -1021,26 +1021,6 @@ impl NoteVibe {
                 } else {
                     "Switch to dark mode"
                 });
-                let numbers_rect = theme_rect.translate(vec2(-32.0, 0.0));
-                let response = ui.put(numbers_rect, egui::Button::new(
-                    egui::RichText::new("42").monospace().color(
-                        if self.show_line_numbers { colors.ink } else { colors.faint.gamma_multiply(0.55) },
-                    ))
-                    .selected(self.show_line_numbers)
-                    .frame_when_inactive(self.show_line_numbers));
-                response.widget_info(|| egui::WidgetInfo::selected(
-                    egui::Role::CheckBox, true, self.show_line_numbers, "Line numbers",
-                ));
-                if response.clicked() {
-                    self.show_line_numbers = !self.show_line_numbers;
-                    self.schedule_persist();
-                    self.focus_editor = true;
-                }
-                response.on_hover_text(if self.show_line_numbers {
-                    "Hide line numbers"
-                } else {
-                    "Show line numbers"
-                });
                 let file_rect = Rect::from_min_size(
                     pos2(bar.left() + 6.0, bar.top() + 7.0),
                     vec2(32.0, 32.0),
@@ -1083,7 +1063,7 @@ impl NoteVibe {
                 );
                 let new_width = if bar.width() < 560.0 { 30.0 } else { 72.0 };
                 let new_rect = Rect::from_min_size(
-                    pos2(numbers_rect.left() - new_width - 2.0, bar.top() + 7.0),
+                    pos2(theme_rect.left() - new_width - 2.0, bar.top() + 7.0),
                     vec2(new_width, 32.0),
                 );
                 self.new_anchor = new_rect;
@@ -1372,9 +1352,32 @@ impl NoteVibe {
                 ));
                 let small = FontId::proportional(12.0);
                 let y = bar.center().y;
+                let numbers_rect = Rect::from_min_size(
+                    pos2(bar.left() + 16.0, y - 12.0),
+                    vec2(28.0, 24.0),
+                );
+                let response = ui.put(numbers_rect, egui::Button::new(
+                    egui::RichText::new("42").monospace().color(
+                        if self.show_line_numbers { colors.ink } else { colors.faint.gamma_multiply(0.55) },
+                    ))
+                    .selected(self.show_line_numbers)
+                    .frame_when_inactive(self.show_line_numbers));
+                response.widget_info(|| egui::WidgetInfo::selected(
+                    egui::Role::CheckBox, true, self.show_line_numbers, "Line numbers",
+                ));
+                if response.clicked() {
+                    self.show_line_numbers = !self.show_line_numbers;
+                    self.schedule_persist();
+                    self.focus_editor = true;
+                }
+                response.on_hover_text(if self.show_line_numbers {
+                    "Hide line numbers"
+                } else {
+                    "Show line numbers"
+                });
                 let tab = &self.tabs[self.active];
                 let encoding = tab.meta.encoding.label();
-                let mut x = bar.left() + 16.0;
+                let mut x = numbers_rect.right() + 12.0;
 
                 let mode_rect = match tab.meta.mode {
                     Mode::Plain => {
@@ -3429,7 +3432,7 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_toggles_line_numbers_without_editing_notes() {
+    fn status_bar_toggles_line_numbers_without_editing_notes() {
         for workflow in [Workflow::WritingSheet, Workflow::RevisionBench] {
             for style in DesignStyle::ALL {
                 let (ctx, mut app, mut frame) = headless_app();
@@ -3439,6 +3442,8 @@ mod tests {
                 let text = app.tabs[0].text.clone();
                 let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
                 let toggle = label_center(&output, "42");
+                assert!((360.0 - STATUS_H..360.0).contains(&toggle.y));
+                assert!(toggle.x < label_center(&output, "Plain text").x);
                 let off_color = output.shapes.iter().find_map(|s| match &s.shape {
                     egui::Shape::Text(t) if t.galley.job.text == "42" => Some(t.galley.job.sections[0].format.color),
                     _ => None,
@@ -3464,6 +3469,25 @@ mod tests {
                     egui::Shape::Text(t) if t.galley.job.text == "1")));
                 assert_eq!(app.tabs[0].text, text);
                 assert_eq!(app.tabs[0].rev, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn line_numbers_control_stays_in_status_bar_with_native_frame_and_markdown() {
+        for native_frame in [false, true] {
+            for mode in [Mode::Plain, Mode::Markdown] {
+                for width in [480.0, 900.0] {
+                    let (ctx, mut app, mut frame) = headless_app();
+                    app.native_frame = native_frame;
+                    app.tabs[0].meta.mode = mode;
+                    let output = run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), vec2(width, 360.0));
+                    let toggle = label_center(&output, "42");
+                    assert!((360.0 - STATUS_H..360.0).contains(&toggle.y));
+                    let mode_label = label_center(&output, if mode == Mode::Plain { "Plain text" } else { "Markdown" });
+                    assert!(toggle.x < mode_label.x);
+                    assert!(!companion_rect(Rect::from_min_size(pos2(0.0, 360.0 - STATUS_H), vec2(width, STATUS_H))).contains(toggle));
+                }
             }
         }
     }
