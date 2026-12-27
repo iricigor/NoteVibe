@@ -40,7 +40,8 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   after half a second, with text clearance and a separate click target.
   Once you start editing, and at least one more second has passed, it wakes into a little
   expressive ink sprite. Click it to open AI commands, with a brief acknowledgment
-  animation. Windows' animation-effects setting is respected; Copilot itself still loads
+  animation. Hovering gently opens its eyes without a background highlight.
+  Windows' animation-effects setting is respected; Copilot itself still loads
   only when you submit an AI action.
 - **Quiet, modern chrome.** System-font controls and native, code-drawn surfaces. Paper's
   serif and Mono's fixed-width document fonts are loaded after the first frame. The sun/moon
