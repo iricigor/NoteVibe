@@ -80,6 +80,7 @@ pub struct Session {
     pub design_style: DesignStyle,
     pub autosave: AutosaveSettings,
     pub ai_internet_search: bool,
+    pub ai_grouping_suggestions: bool,
     pub ai_proactive: bool,
     pub show_line_numbers: bool,
     pub text_size: Option<f32>,
@@ -394,6 +395,7 @@ mod tests {
             design_style: DesignStyle::Mono,
             autosave: AutosaveSettings { enabled: false, seconds: 17 },
             ai_internet_search: true,
+            ai_grouping_suggestions: true,
             ai_proactive: true,
             show_line_numbers: true,
             text_size: Some(20.0),
@@ -418,6 +420,7 @@ mod tests {
         assert_eq!(partial.design_style, DesignStyle::Paper);
         assert_eq!(partial.autosave, AutosaveSettings::default());
         assert!(!partial.ai_internet_search);
+        assert!(!partial.ai_grouping_suggestions);
         assert!(!partial.ai_proactive);
         assert!(!partial.show_line_numbers);
     }

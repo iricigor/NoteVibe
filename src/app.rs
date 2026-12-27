@@ -263,6 +263,8 @@ pub struct NoteVibe {
     design_style: DesignStyle,
     autosave: AutosaveSettings,
     ai_internet_search: bool,
+    ai_grouping_suggestions: bool,
+    grouping: crate::grouping::Grouping,
     ai_proactive: bool,
     show_line_numbers: bool,
     text_size: f32,
@@ -350,6 +352,8 @@ impl NoteVibe {
             },
             autosave_due: Instant::now() + Duration::from_secs(u64::from(session.autosave.seconds.max(1))),
             ai_internet_search: session.ai_internet_search,
+            ai_grouping_suggestions: session.ai_grouping_suggestions,
+            grouping: crate::grouping::Grouping::default(),
             ai_proactive: session.ai_proactive,
             show_line_numbers: session.show_line_numbers,
             text_size: session.text_size.filter(|size| size.is_finite())
@@ -1351,6 +1355,8 @@ impl NoteVibe {
             return;
         }
         let mut chosen = None;
+        let mut visible = Vec::new();
+        let mut scrolled = false;
         let area = egui::Area::new(Id::unique("nv-note-switcher"))
             .order(Order::Foreground)
             .constrain_to(ctx.content_rect().shrink(8.0))
@@ -1360,19 +1366,21 @@ impl NoteVibe {
                 popover_frame(ctx).inner_margin(8).show(ui, |ui| {
                     ui.set_width(300.0_f32.min(ctx.content_rect().width() - 32.0));
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 90.0).max(80.0))
+                    let scroll = egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 90.0).max(80.0))
                         .show(ui, |ui| {
                             ui.small(egui::RichText::new("OPEN NOTES").color(theme::palette(ctx).soft));
                             for (index, tab) in self.tabs.iter().enumerate().filter(|(_, tab)| tab.loaded) {
                                 let title = tab.title();
-                                if ui.add_sized(vec2(ui.available_width(), 32.0),
+                                let response = ui.add_sized(vec2(ui.available_width(), 32.0),
                                     egui::Button::selectable(index == self.active,
                                         format!("{}  {title}{}", if index == self.active { "\u{2713}" } else { "\u{2022}" },
                                             if tab.is_dirty() { " *" } else { "" }))
                                         .shortcut_text("").wrap())
-                                    .on_hover_text(tab.meta.path.as_ref().map_or_else(|| title.clone(), |p| p.display().to_string()))
-                                    .clicked()
-                                {
+                                    .on_hover_text(tab.meta.path.as_ref().map_or_else(|| title.clone(), |p| p.display().to_string()));
+                                if response.rect.intersects(ui.clip_rect()) {
+                                    visible.push(crate::grouping::Note { id: tab.meta.id, title });
+                                }
+                                if response.clicked() {
                                     chosen = Some(TabAction::Activate(index));
                                 }
                             }
@@ -1380,29 +1388,43 @@ impl NoteVibe {
                                 ui.separator();
                                 ui.small(egui::RichText::new("PREVIOUS SESSION").color(theme::palette(ctx).soft));
                                 for (index, tab) in self.tabs.iter().enumerate().filter(|(_, tab)| !tab.loaded) {
-                                    if ui.add_sized(vec2(ui.available_width(), 32.0),
+                                    let response = ui.add_sized(vec2(ui.available_width(), 32.0),
                                         egui::Button::selectable(index == self.active,
                                             format!("\u{21ba}  {}", tab.title())).shortcut_text("").wrap())
-                                        .on_hover_text(tab.meta.path.as_ref().map_or_else(|| tab.title(), |p| p.display().to_string()))
-                                        .clicked()
-                                    {
+                                        .on_hover_text(tab.meta.path.as_ref().map_or_else(|| tab.title(), |p| p.display().to_string()));
+                                    if response.rect.intersects(ui.clip_rect()) {
+                                        visible.push(crate::grouping::Note { id: tab.meta.id, title: tab.title() });
+                                    }
+                                    if response.clicked() {
                                         chosen = Some(TabAction::Activate(index));
                                     }
                                 }
                                 for (index, meta) in self.hidden.iter().enumerate() {
-                                    if ui.add_sized(vec2(ui.available_width(), 32.0),
+                                    let title = Tab::from_previous(meta.clone()).title();
+                                    let response = ui.add_sized(vec2(ui.available_width(), 32.0),
                                         egui::Button::new(format!("\u{21ba}  {}", Tab::from_previous(meta.clone()).title()))
                                             .frame_when_inactive(false).shortcut_text("").wrap())
-                                        .on_hover_text(meta.path.as_ref().map_or_else(|| meta.title.clone(), |p| p.display().to_string()))
-                                        .clicked()
-                                    {
+                                        .on_hover_text(meta.path.as_ref().map_or_else(|| meta.title.clone(), |p| p.display().to_string()));
+                                    if response.rect.intersects(ui.clip_rect()) {
+                                        visible.push(crate::grouping::Note { id: meta.id, title });
+                                    }
+                                    if response.clicked() {
                                         chosen = Some(TabAction::ActivateHidden(index));
                                     }
                                 }
                             }
                         });
+                    scrolled = (scroll.state.clamped_offset().y - self.grouping.scroll_offset).abs() > 0.5
+                        && ctx.input(|i| i.pointer.any_down() || i.raw.events.iter().any(|event| {
+                            matches!(event, egui::Event::MouseWheel { delta, .. } if delta.y != 0.0)
+                        }))
+                        && ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll.inner_rect.expand(16.0).contains(p)));
+                    self.grouping.scroll_offset = scroll.state.clamped_offset().y;
                 });
             });
+        if chosen.is_some() || scrolled {
+            self.grouping.record(self.ai_grouping_suggestions, visible, Instant::now());
+        }
         if let Some(action) = chosen {
             self.notes_open = false;
             self.focus_editor = true;
@@ -1740,7 +1762,7 @@ impl NoteVibe {
     fn show_settings(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let colors = theme::palette(&ctx);
-        let previous = (self.workflow, self.design_style, self.autosave, self.ai_internet_search, self.ai_proactive);
+        let previous = (self.workflow, self.design_style, self.autosave, self.ai_internet_search, self.ai_proactive, self.ai_grouping_suggestions);
         let widgets = &mut ui.visuals_mut().widgets;
         widgets.inactive.weak_bg_fill = colors.title;
         widgets.inactive.bg_fill = colors.title;
@@ -1800,12 +1822,15 @@ impl NoteVibe {
                 });
             });
         });
-        if previous != (self.workflow, self.design_style, self.autosave, self.ai_internet_search, self.ai_proactive) {
+        if previous != (self.workflow, self.design_style, self.autosave, self.ai_internet_search, self.ai_proactive, self.ai_grouping_suggestions) {
             if previous.1 != self.design_style {
                 theme::install(&ctx, self.appearance, self.design_style);
             }
             if previous.2 != self.autosave {
                 self.autosave_due = Instant::now() + Duration::from_secs(u64::from(self.autosave.seconds));
+            }
+            if previous.5 != self.ai_grouping_suggestions {
+                self.grouping.reset();
             }
             if previous.4 != self.ai_proactive {
                 self.cancel_proactive();
@@ -1876,6 +1901,9 @@ impl NoteVibe {
         settings_section(ui, "AI", "Control what Copilot can access.");
         ui.checkbox(&mut self.ai_internet_search, "Allow AI internet search");
         ui.small("Lets Copilot search the web and read web pages for new requests. Search queries may include text from your note. Off by default.");
+        ui.checkbox(&mut self.ai_grouping_suggestions, "Suggest groups while browsing recent notes");
+        ui.small("Off by default. After deliberate clicks or scrolling in the note chooser, Copilot may analyze visible titles in the background. No note contents or paths are sent. Click the idea badge to see advice; notes are never reorganized.");
+        ui.small("Grouping analysis starts only after opted-in browsing, independently of writing ideas.");
         ui.checkbox(&mut self.ai_proactive, "Offer proactive writing ideas");
         ui.small("Off by default. After you edit and pause for 5 seconds, Copilot may analyze the active note (24-16,000 characters). Note text is sent to Copilot automatically; background ideas never use internet search.");
         ui.small("Examples: clarify an awkward sentence, flag a request missing a deadline, or offer translation when languages appear accidentally mixed. Intentional bilingual text, names and code should be left alone.");
@@ -1976,6 +2004,71 @@ impl NoteVibe {
         } else if dismiss || !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.writing_idea = None;
             self.idea_open = false;
+        }
+    }
+
+    fn grouping_tick(&mut self, ctx: &egui::Context) {
+        if !self.ai_grouping_suggestions {
+            self.grouping.reset();
+            return;
+        }
+        if !self.grouping.has_context() {
+            return;
+        }
+        let current: Vec<_> = self.tabs.iter().map(|tab| crate::grouping::Note {
+            id: tab.meta.id, title: tab.title(),
+        }).chain(self.hidden.iter().map(|meta| crate::grouping::Note {
+            id: meta.id, title: Tab::from_previous(meta.clone()).title(),
+        })).collect();
+        if let Err(message) = self.grouping.tick(ctx, self.ai_grouping_suggestions,
+            self.op.is_some() || self.settings_open || self.updates_open || self.notes_open, &current)
+        {
+            startup::log(&message);
+            self.status = Some(StatusMsg::error(message));
+        }
+    }
+
+    fn show_grouping(&mut self, ctx: &egui::Context) {
+        if self.grouping.suggestion.is_none() || self.notes_open || self.updates_open || self.edge.is_some() {
+            return;
+        }
+        egui::Area::new(Id::unique("nv-grouping-badge"))
+            .order(Order::Foreground)
+            .fixed_pos(pos2((self.hub_anchor.left() - 100.0).max(8.0), self.hub_anchor.top()))
+            .movable(false).fade_in(false)
+            .show(ctx, |ui| {
+                if ui.button("\u{1f4a1} Idea").on_hover_text("Show a grouping idea").clicked() {
+                    self.grouping.open = !self.grouping.open;
+                }
+            });
+        if !self.grouping.open {
+            return;
+        }
+        let mut open = true;
+        let mut dismiss = false;
+        egui::Window::new("Grouping idea").id(Id::unique("nv-grouping-idea"))
+            .open(&mut open).collapsible(false).resizable(false).default_width(320.0)
+            .show(ctx, |ui| {
+                if let Some((idea, notes)) = &self.grouping.suggestion {
+                    ui.heading(&idea.group);
+                    ui.label(&idea.reason);
+                    ui.separator();
+                    for note in notes.iter().filter(|note| idea.note_ids.contains(&note.id)) {
+                        ui.label(format!("\u{2022} {}", note.title));
+                    }
+                    ui.small("Advice only. No notes have been moved or changed.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Copy idea").clicked() {
+                            let titles = notes.iter().filter(|note| idea.note_ids.contains(&note.id))
+                                .map(|note| note.title.as_str()).collect::<Vec<_>>().join("\n");
+                            ctx.copy_text(format!("{}\n{}\n\n{titles}", idea.group, idea.reason));
+                        }
+                        dismiss = ui.button("Dismiss").clicked();
+                    });
+                }
+            });
+        if !open || dismiss || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.grouping.dismiss();
         }
     }
 
@@ -3204,6 +3297,7 @@ impl NoteVibe {
             design_style: self.design_style,
             autosave: self.autosave,
             ai_internet_search: self.ai_internet_search,
+            ai_grouping_suggestions: self.ai_grouping_suggestions,
             ai_proactive: self.ai_proactive,
             show_line_numbers: self.show_line_numbers,
             text_size: Some(self.text_size),
@@ -3225,6 +3319,7 @@ impl eframe::App for NoteVibe {
         self.poll_updates();
         self.handle_dropped_files(&ctx);
         self.handle_shortcuts(&ctx, frame);
+        self.grouping_tick(&ctx);
         if !self.settings_open {
             self.handle_ai_keys(&ctx);
         }
@@ -3238,6 +3333,7 @@ impl eframe::App for NoteVibe {
             self.review_panel(ui);
             self.editor(ui);
             self.show_companion(&ctx);
+            self.show_grouping(&ctx);
             self.show_hub(&ctx);
             self.show_writing_idea(&ctx);
         }
@@ -4561,6 +4657,92 @@ mod tests {
             }
             assert!(app.updates_open);
         }
+    }
+
+    #[test]
+    fn grouping_ignores_passive_chooser_but_records_intentional_scrolling_without_loading() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.ai_grouping_suggestions = true;
+        app.hidden = (0..20).map(|i| TabMeta {
+            id: 100 + i,
+            path: Some(PathBuf::from(format!(r"C:\not-a-real-notevibe-folder\Topic {i}.txt"))),
+            ..TabMeta::default()
+        }).collect();
+        let hidden = app.hidden.clone();
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let trigger = app.notes_anchor.center();
+        click(&ctx, &mut app, &mut frame, trigger);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(!app.grouping.has_context());
+        let pos = label_center(&output, "\u{21ba}  Topic 0.txt");
+        run_frame(&ctx, &mut app, &mut frame, vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -150.0),
+                phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ]);
+        assert!(app.grouping.has_context());
+        assert_eq!(app.hidden, hidden);
+        assert_eq!(app.tabs.len(), 1);
+        assert!(app.ai.is_none());
+    }
+
+    #[test]
+    fn grouping_setting_is_separate_opt_in_and_does_not_load_ai() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.settings_open = true;
+        app.tabs[0].text = "Keep my draft".into();
+        assert!(!app.ai_grouping_suggestions);
+        let checkbox = scroll_to_label(&ctx, &mut app, &mut frame,
+            "Suggest groups while browsing recent notes");
+        click(&ctx, &mut app, &mut frame, checkbox);
+        assert!(app.ai_grouping_suggestions);
+        assert!(!app.ai_internet_search);
+        assert!(app.persist_due.is_some());
+        assert_eq!(app.tabs[0].text, "Keep my draft");
+        assert!(app.ai.is_none());
+        let restored: Session = serde_json::from_value(serde_json::json!({
+            "ai_grouping_suggestions": true
+        })).unwrap();
+        assert!(restored.ai_grouping_suggestions);
+        let old: Session = serde_json::from_str("{}").unwrap();
+        assert!(!old.ai_grouping_suggestions);
+    }
+
+    #[test]
+    fn grouping_badge_requires_click_and_never_edits_or_opens_notes() {
+        let (ctx, mut app, mut frame) = headless_app();
+        app.ai_grouping_suggestions = true;
+        app.tabs[0].text = "Keep my draft".into();
+        let hidden = vec![
+            TabMeta { id: 100, title: "Project plan".into(), ..TabMeta::default() },
+            TabMeta { id: 101, title: "Project meeting".into(), ..TabMeta::default() },
+        ];
+        app.hidden = hidden.clone();
+        let notes = hidden.iter().map(|meta| crate::grouping::Note {
+            id: meta.id, title: meta.title.clone(),
+        }).collect();
+        app.grouping.suggestion = Some((crate::grouping::Suggestion {
+            confidence: 0.9, group: "Project".into(),
+            reason: "Keep planning with meetings.".into(), note_ids: vec![100, 101],
+        }, notes));
+        run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(!app.grouping.open);
+        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.job.text == "Keep planning with meetings.")));
+        click(&ctx, &mut app, &mut frame, label_center(&output, "\u{1f4a1} Idea"));
+        assert!(app.grouping.open);
+        let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+        label_center(&output, "Keep planning with meetings.");
+        click(&ctx, &mut app, &mut frame, label_center(&output, "Dismiss"));
+        assert!(app.grouping.suggestion.is_none());
+        assert_eq!(app.tabs[0].text, "Keep my draft");
+        assert_eq!(app.hidden, hidden);
+        assert_eq!(app.tabs.len(), 1);
+        assert!(app.ai.is_none());
     }
 
     #[test]

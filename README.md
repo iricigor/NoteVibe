@@ -49,8 +49,8 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   Once you start editing, and at least one more second has passed, it wakes into a little
   expressive ink sprite. Click it to open AI commands, with a brief acknowledgment
   animation. Hovering gently opens its eyes without a background highlight.
-  Windows' animation-effects setting is respected; Copilot itself still loads
-  only when you submit an AI action or opt in to proactive writing ideas.
+  Windows' animation-effects setting is respected; Copilot itself loads only for
+  a submitted AI action, opted-in proactive writing ideas, or qualified, opted-in grouping analysis.
 - **Quiet, modern chrome.** System-font controls and native, code-drawn surfaces. Paper's
   serif and Mono's fixed-width document fonts are loaded after the first frame. The sun/moon
   button at the top right switches directly between light and dark appearance; the choice is remembered.
@@ -104,6 +104,17 @@ search the web and read web pages when helpful. It is off by default, remembered
 restarts, and applies to new AI requests. Search queries may include text from your note.
 Only web search and page reading are enabled; AI file access and shell commands remain
 disabled. Opening Settings or changing this option does not start Copilot.
+
+In **Settings → AI**, **Suggest groups while browsing recent notes** is separately opt-in
+and off by default. After repeated deliberate clicks or scrolling in the note chooser
+covering at least three notes, Copilot can analyze up to 12 titles you have actually seen,
+after a short quiet pause.
+Only note IDs and visible titles are sent: never paths or unopened note contents.
+Analysis is rate-limited to once a minute and requires fresh browsing; weak ideas are
+discarded. A quiet **Idea** badge shows that advice is available; click it to reveal the
+proposed group and related titles, then **Copy idea** or **Dismiss**. No notes are moved,
+renamed, edited or grouped automatically. Disabling the setting clears pending advice.
+Startup and merely opening the chooser do not start grouping analysis or load Copilot.
 
 ## Keyboard
 
