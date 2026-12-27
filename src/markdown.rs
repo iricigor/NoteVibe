@@ -2,10 +2,10 @@
 //! and in-place styling: the text never changes, only how it is rendered.
 
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
-use eframe::egui::{Color32, FontFamily, FontId, Stroke};
+use eframe::egui::{Color32, FontFamily, FontId, Galley, Rect, Stroke, Vec2};
 
 use crate::textio;
 use crate::theme;
@@ -55,6 +55,137 @@ pub fn line_at(text: &str, byte: usize) -> (usize, &str) {
 fn heading_level(t: &str) -> Option<usize> {
     let hashes = t.bytes().take_while(|&b| b == b'#').count();
     ((1..=6).contains(&hashes) && t.as_bytes().get(hashes) == Some(&b' ')).then_some(hashes)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heading {
+    pub start: usize,
+    pub level: usize,
+    /// Character range after the heading, up to the next same- or higher-level heading.
+    pub body: Range<usize>,
+}
+
+pub fn headings(text: &str) -> Vec<Heading> {
+    let mut headings: Vec<Heading> = Vec::new();
+    let mut parents: Vec<usize> = Vec::new();
+    let mut offset = 0;
+    let mut in_fence = false;
+    for line in text.split_inclusive('\n') {
+        let line_end = offset + line.chars().count();
+        let t = line.trim_start();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+        } else if !in_fence && let Some(level) = heading_level(t) {
+            while let Some(&index) = parents.last() {
+                if headings[index].level < level {
+                    break;
+                }
+                headings[index].body.end = offset;
+                parents.pop();
+            }
+            parents.push(headings.len());
+            headings.push(Heading {
+                start: offset,
+                level,
+                body: line_end..line_end,
+            });
+        }
+        offset = line_end;
+    }
+    for index in parents {
+        headings[index].body.end = offset;
+    }
+    headings
+}
+
+#[derive(Default)]
+pub struct Folds {
+    collapsed: Vec<usize>,
+}
+
+impl Folds {
+    pub fn is_collapsed(&self, heading: &Heading) -> bool {
+        self.collapsed.contains(&heading.start)
+    }
+
+    pub fn toggle(&mut self, heading: &Heading) {
+        if self.is_collapsed(heading) {
+            self.collapsed.retain(|&start| start != heading.start);
+        } else if !heading.body.is_empty() {
+            self.collapsed.push(heading.start);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.collapsed.clear();
+    }
+
+    pub fn hidden_ranges(&self, headings: &[Heading]) -> Vec<Range<usize>> {
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        for heading in headings {
+            if self.is_collapsed(heading)
+                && !heading.body.is_empty()
+                && !ranges.last().is_some_and(|range| range.contains(&heading.start))
+            {
+                ranges.push(heading.body.clone());
+            }
+        }
+        ranges
+    }
+
+    pub fn reveal(&mut self, headings: &[Heading], cursor: usize) -> bool {
+        let before = self.collapsed.len();
+        self.collapsed.retain(|&start| {
+            !headings.iter().any(|heading| {
+                heading.start == start && heading.body.contains(&cursor)
+            })
+        });
+        before != self.collapsed.len()
+    }
+}
+
+/// Retain every character for native cursor/selection/undo indexing, but give hidden rows
+/// no height or paint. Never mutate the font cache's shared galley.
+pub fn fold_galley(mut galley: Arc<Galley>, hidden: &[Range<usize>]) -> Arc<Galley> {
+    if hidden.is_empty() {
+        return galley;
+    }
+    let galley_mut = Arc::make_mut(&mut galley);
+    let mut offset = 0;
+    let mut removed_height = 0.0;
+    let mut hidden_index = 0;
+    let mut rect = Rect::NOTHING;
+    galley_mut.mesh_bounds = Rect::NOTHING;
+    galley_mut.num_vertices = 0;
+    galley_mut.num_indices = 0;
+    for row in &mut galley_mut.rows {
+        while hidden_index < hidden.len() && hidden[hidden_index].end < offset {
+            hidden_index += 1;
+        }
+        let hide = hidden.get(hidden_index).is_some_and(|range| {
+            range.contains(&offset)
+                || (offset == range.end && row.char_count_including_newline().0 == 0)
+        });
+        offset += row.char_count_including_newline().0;
+        row.pos.y -= removed_height;
+        if hide {
+            removed_height += row.size.y;
+            let row = Arc::make_mut(&mut row.row);
+            row.size = Vec2::ZERO;
+            row.visuals = Default::default();
+            // Selection recoloring still visits these glyphs; their old mesh no longer exists.
+            for glyph in &mut row.glyphs {
+                glyph.first_vertex = 0;
+            }
+        } else {
+            rect |= row.rect();
+            galley_mut.mesh_bounds |= row.visuals.mesh_bounds.translate(row.pos.to_vec2());
+            galley_mut.num_vertices += row.visuals.mesh.vertices.len();
+            galley_mut.num_indices += row.visuals.mesh.indices.len();
+        }
+    }
+    galley_mut.rect = rect;
+    galley
 }
 
 /// Length of a list marker (`- `, `* `, `+ `, `12. `, `3) `) at the start of `t`.
@@ -347,6 +478,47 @@ fn inline_spans(s: &str, base: usize, style: Span, out: &mut Vec<(Range<usize>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heading_sections_include_descendants_and_stop_at_peers_or_parents() {
+        let text = "Intro\n# Title\n## Section\nbody\n### Child\n#### Deep\n###### Last\ntext\n## Peer\npeer\n# Next\nend";
+        let headings = headings(text);
+        let section = &headings[1];
+        assert_eq!(section.level, 2);
+        assert_eq!(
+            textio::char_slice(text, &section.body),
+            "body\n### Child\n#### Deep\n###### Last\ntext\n",
+        );
+        assert_eq!(textio::char_slice(text, &headings[5].body), "peer\n");
+        assert_eq!(textio::char_slice(text, &headings[6].body), "end");
+        assert_eq!(super::headings("# Empty")[0].body, 7..7);
+    }
+
+    #[test]
+    fn folding_uses_character_offsets_and_ignores_fenced_headings() {
+        let text = "\u{1f30d}\n  ## Caf\u{e9}\n```\n# Not a heading\n```\n#### Child\n\u{e9}\n# End";
+        let headings = headings(text);
+        assert_eq!(headings.len(), 3);
+        assert_eq!(headings[0].start, 2);
+        assert_eq!(
+            textio::char_slice(text, &headings[0].body),
+            "```\n# Not a heading\n```\n#### Child\n\u{e9}\n",
+        );
+    }
+
+    #[test]
+    fn nested_folds_survive_parent_expansion_and_reveal_hidden_cursors() {
+        let headings = headings("# Parent\n## Child\nbody\n# Peer\ntext\n");
+        let mut folds = Folds::default();
+        folds.toggle(&headings[1]);
+        folds.toggle(&headings[0]);
+        assert_eq!(folds.hidden_ranges(&headings), vec![headings[0].body.clone()]);
+        folds.toggle(&headings[0]);
+        assert_eq!(folds.hidden_ranges(&headings), vec![headings[1].body.clone()]);
+        assert!(!folds.reveal(&headings, headings[2].start));
+        assert!(folds.reveal(&headings, headings[1].body.start));
+        assert!(folds.hidden_ranges(&headings).is_empty());
+    }
 
     fn assert_covers(text: &str) {
         let spans = spans(text);

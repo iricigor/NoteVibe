@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::markdown::Detector;
+use crate::markdown::{Detector, Folds};
 use crate::textio::{self, Encoding};
 use crate::theme::{Appearance, DesignStyle};
 
@@ -229,6 +229,7 @@ pub struct Tab {
     /// The revision currently stored in the backup file, if any.
     pub backup_rev: Option<u64>,
     pub detector: Detector,
+    pub folds: Folds,
     pub ai_undo: Option<AiUndo>,
 }
 
@@ -243,6 +244,7 @@ impl Tab {
             saved_rev: None,
             backup_rev: None,
             detector: Detector::default(),
+            folds: Folds::default(),
             ai_undo: None,
         }
     }
@@ -278,6 +280,7 @@ impl Tab {
     }
 
     pub fn apply_loaded(&mut self, loaded: Loaded) {
+        self.folds.clear();
         self.text = loaded.text;
         self.meta.encoding = loaded.encoding;
         self.meta.crlf = loaded.crlf;
