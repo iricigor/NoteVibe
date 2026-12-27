@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::markdown::Detector;
-use crate::startup;
 use crate::textio::{self, Encoding};
 use crate::theme::{Appearance, DesignStyle};
 
@@ -81,6 +80,7 @@ pub struct Session {
     pub design_style: DesignStyle,
     pub autosave: AutosaveSettings,
     pub ai_internet_search: bool,
+    pub show_line_numbers: bool,
     pub tabs: Vec<TabMeta>,
 }
 
@@ -198,6 +198,23 @@ pub struct AiUndo {
     pub after: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveState {
+    Saved,
+    Unsaved,
+    SavedUnnamed,
+}
+
+impl SaveState {
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::Saved => "No unsaved changes",
+            Self::Unsaved => "Unsaved changes",
+            Self::SavedUnnamed => "Saved as an unnamed draft\nUse Save to choose a filename",
+        }
+    }
+}
+
 pub struct Tab {
     pub meta: TabMeta,
     pub text: String,
@@ -207,7 +224,7 @@ pub struct Tab {
     pub from_previous: bool,
     /// Bumped on every edit.
     pub rev: u64,
-    /// The revision that matches the file on disk, if any.
+    /// The revision saved to a named file or autosaved as an unnamed draft.
     pub saved_rev: Option<u64>,
     /// The revision currently stored in the backup file, if any.
     pub backup_rev: Option<u64>,
@@ -266,7 +283,11 @@ impl Tab {
         self.meta.crlf = loaded.crlf;
         self.loaded = true;
         self.rev = 0;
-        self.saved_rev = (self.meta.path.is_some() && !self.meta.has_backup).then_some(0);
+        self.saved_rev = if self.meta.path.is_none() {
+            self.meta.has_backup.then_some(0)
+        } else {
+            (!self.meta.has_backup).then_some(0)
+        };
         self.backup_rev = self.meta.has_backup.then_some(0);
     }
 
@@ -285,6 +306,19 @@ impl Tab {
         }
     }
 
+    pub fn save_state(&self) -> SaveState {
+        if !self.is_dirty() {
+            SaveState::Saved
+        } else if self.loaded && self.meta.path.is_none()
+            && self.meta.has_backup && self.backup_rev == Some(self.rev)
+            && self.saved_rev == Some(self.rev)
+        {
+            SaveState::SavedUnnamed
+        } else {
+            SaveState::Unsaved
+        }
+    }
+
     pub fn title(&self) -> String {
         if let Some(name) = self.meta.path.as_deref().and_then(Path::file_name) {
             return name.to_string_lossy().into_owned();
@@ -298,25 +332,22 @@ impl Tab {
     }
 
     /// Keep the backup file in step with unsaved text (and remove it once saved).
-    pub fn sync_backup(&mut self) {
+    pub fn sync_backup(&mut self) -> std::io::Result<()> {
         if !self.loaded {
-            return;
+            return Ok(());
         }
         if self.is_dirty() {
             if !self.meta.has_backup || self.backup_rev != Some(self.rev) {
-                match write_backup(self.meta.id, &self.text) {
-                    Ok(()) => {
-                        self.meta.has_backup = true;
-                        self.backup_rev = Some(self.rev);
-                    }
-                    Err(e) => startup::log(&format!("backup of tab {} failed: {e}", self.meta.id)),
-                }
+                write_backup(self.meta.id, &self.text)?;
+                self.meta.has_backup = true;
+                self.backup_rev = Some(self.rev);
             }
         } else if self.meta.has_backup {
             delete_backup(self.meta.id);
             self.meta.has_backup = false;
             self.backup_rev = None;
         }
+        Ok(())
     }
 }
 
@@ -358,6 +389,7 @@ mod tests {
             design_style: DesignStyle::Mono,
             autosave: AutosaveSettings { enabled: false, seconds: 17 },
             ai_internet_search: true,
+            show_line_numbers: true,
             tabs: vec![TabMeta {
                 id: 3,
                 title: "release notes".into(),
@@ -379,6 +411,7 @@ mod tests {
         assert_eq!(partial.design_style, DesignStyle::Paper);
         assert_eq!(partial.autosave, AutosaveSettings::default());
         assert!(!partial.ai_internet_search);
+        assert!(!partial.show_line_numbers);
     }
 
     #[test]
@@ -401,5 +434,31 @@ mod tests {
         let file = Tab::from_file(2, PathBuf::from("a.md"), Loaded::default());
         assert_eq!(file.meta.mode, Mode::Markdown);
         assert!(!file.is_dirty());
+    }
+
+    #[test]
+    fn save_state_distinguishes_recovery_from_autosaved_unnamed_drafts() {
+        let mut tab = Tab::new_untitled(1);
+        assert_eq!(tab.save_state(), SaveState::Saved);
+        tab.text = "Draft".into();
+        tab.rev += 1;
+        assert_eq!(tab.save_state(), SaveState::Unsaved);
+        tab.meta.has_backup = true;
+        tab.backup_rev = Some(tab.rev);
+        assert_eq!(tab.save_state(), SaveState::Unsaved);
+        tab.saved_rev = Some(tab.rev);
+        assert_eq!(tab.save_state(), SaveState::SavedUnnamed);
+        assert!(tab.is_dirty());
+        tab.rev += 1;
+        assert_eq!(tab.save_state(), SaveState::Unsaved);
+
+        let mut restored = Tab::from_previous(tab.meta.clone());
+        restored.apply_loaded(Loaded { text: "Draft".into(), ..Loaded::default() });
+        assert_eq!(restored.save_state(), SaveState::SavedUnnamed);
+        restored.meta.path = Some(PathBuf::from("note.txt"));
+        restored.saved_rev = None;
+        assert_eq!(restored.save_state(), SaveState::Unsaved);
+        restored.saved_rev = Some(restored.rev);
+        assert_eq!(restored.save_state(), SaveState::Saved);
     }
 }

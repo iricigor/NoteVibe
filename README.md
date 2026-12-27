@@ -28,6 +28,10 @@ Ultra-fast, minimal AI notepad for Windows, built in Rust with GitHub Copilot.
   The **…** menu contains **Save as** and **Close note**, using the same
   save/discard/cancel prompt as Ctrl+W. There is no second title row or ambiguous note count.
   Both workflows share this header; Escape or a click outside dismisses its menus.
+- **Optional line numbers.** Click **42** in the header to show or hide the editor's
+  line-number gutter. The button is pale when off and solid when on; the choice is
+  remembered across restarts. Numbers follow actual lines, not wrapped rows, and stay
+  aligned while scrolling, including with Markdown styling.
 - **A quiet ink companion.** A larger ink-drop icon overlaps the editor/status-bar seam
   after half a second, with text clearance and a separate click target.
   Once you start editing, and at least one more second has passed, it wakes into a little
@@ -93,6 +97,10 @@ so closing the window never loses work.
 Changed files are autosaved every **5 seconds** by default. In **File menu → Settings**,
 turn autosave on or off and set its interval in seconds (minimum 1). Untitled notes keep
 recovery backups without prompting for a filename, even when autosave is off.
+The blue dot means **Unsaved changes**. After the autosave interval, an untitled note's
+dot becomes pale blue and its tooltip says **Saved as an unnamed draft**. Editing it
+turns the dot blue again; saving to a named file clears it. Recovery backups may be
+written sooner, independently of autosave.
 Settings also includes an **About NoteVibe** version link to this repository.
 Choose **File menu → Check for updates** (also available in Settings) to check the
 latest stable GitHub release and compare it with your installed version. **GitHub releases**

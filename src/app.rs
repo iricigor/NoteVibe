@@ -15,7 +15,7 @@ use eframe::egui::{
 };
 
 use crate::ai::{self, Action};
-use crate::doc::{self, AiUndo, AutosaveSettings, Mode, Session, Tab, TabMeta, Workflow};
+use crate::doc::{self, AiUndo, AutosaveSettings, Mode, SaveState, Session, Tab, TabMeta, Workflow};
 use crate::ink_sprite::InkSprite;
 use crate::markdown;
 use crate::startup::{self, Milestones};
@@ -254,6 +254,7 @@ pub struct NoteVibe {
     design_style: DesignStyle,
     autosave: AutosaveSettings,
     ai_internet_search: bool,
+    show_line_numbers: bool,
     autosave_due: Instant,
     settings_open: bool,
     updates_open: bool,
@@ -334,6 +335,7 @@ impl NoteVibe {
             },
             autosave_due: Instant::now() + Duration::from_secs(u64::from(session.autosave.seconds.max(1))),
             ai_internet_search: session.ai_internet_search,
+            show_line_numbers: session.show_line_numbers,
             settings_open: false,
             updates_open: false,
             update_worker: None,
@@ -991,10 +993,10 @@ impl NoteVibe {
                     .hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, colors.hairline));
                 let buttons_w = if self.native_frame { 0.0 } else { WINDOW_BUTTON_W * 3.0 };
                 let more_rect = Rect::from_min_size(
-                    pos2(bar.right() - buttons_w - 42.0, bar.top() + 7.0),
-                    vec2(32.0, 32.0),
+                    pos2(bar.right() - buttons_w - 32.0, bar.top() + 7.0),
+                    vec2(28.0, 32.0),
                 );
-                let theme_rect = more_rect.translate(vec2(-38.0, 0.0));
+                let theme_rect = more_rect.translate(vec2(-32.0, 0.0));
                 let response = ui.interact(theme_rect, Id::unique("nv-appearance"), Sense::click());
                 if response.hovered() {
                     ui.painter().rect_filled(theme_rect, CornerRadius::same(8), colors.hover);
@@ -1018,6 +1020,26 @@ impl NoteVibe {
                     "Switch to light mode"
                 } else {
                     "Switch to dark mode"
+                });
+                let numbers_rect = theme_rect.translate(vec2(-32.0, 0.0));
+                let response = ui.put(numbers_rect, egui::Button::new(
+                    egui::RichText::new("42").monospace().color(
+                        if self.show_line_numbers { colors.ink } else { colors.faint.gamma_multiply(0.55) },
+                    ))
+                    .selected(self.show_line_numbers)
+                    .frame_when_inactive(self.show_line_numbers));
+                response.widget_info(|| egui::WidgetInfo::selected(
+                    egui::Role::CheckBox, true, self.show_line_numbers, "Line numbers",
+                ));
+                if response.clicked() {
+                    self.show_line_numbers = !self.show_line_numbers;
+                    self.schedule_persist();
+                    self.focus_editor = true;
+                }
+                response.on_hover_text(if self.show_line_numbers {
+                    "Hide line numbers"
+                } else {
+                    "Show line numbers"
                 });
                 let file_rect = Rect::from_min_size(
                     pos2(bar.left() + 6.0, bar.top() + 7.0),
@@ -1061,7 +1083,7 @@ impl NoteVibe {
                 );
                 let new_width = if bar.width() < 560.0 { 30.0 } else { 72.0 };
                 let new_rect = Rect::from_min_size(
-                    pos2(theme_rect.left() - new_width - 8.0, bar.top() + 7.0),
+                    pos2(numbers_rect.left() - new_width - 2.0, bar.top() + 7.0),
                     vec2(new_width, 32.0),
                 );
                 self.new_anchor = new_rect;
@@ -1087,12 +1109,13 @@ impl NoteVibe {
                 self.notes_anchor = notes_rect;
                 let title = self.tabs[self.active].title();
                 let dirty = self.tabs[self.active].is_dirty();
+                let save_state = self.tabs[self.active].save_state();
                 let response = ui.put(notes_rect, egui::Button::new("")
                     .fill(if self.notes_open { colors.hover } else { colors.title })
                     .stroke(Stroke::new(1.0, colors.hairline))
                     .selected(self.notes_open));
                 response.widget_info(|| egui::WidgetInfo::labeled(
-                    egui::Role::Button, true, format!("Switch note: {title}"),
+                    egui::Role::Button, true, format!("Switch note: {title}\n{}", save_state.tooltip()),
                 ));
                 let galley = elided(ui.painter(), &title, FontId::proportional(13.0),
                     colors.ink, (notes_rect.width() - if dirty { 46.0 } else { 34.0 }).max(1.0));
@@ -1103,7 +1126,11 @@ impl NoteVibe {
                 if dirty {
                     ui.painter().circle_filled(
                         pos2(notes_rect.right() - 28.0, notes_rect.center().y),
-                        2.5, colors.accent,
+                        2.5, if save_state == SaveState::SavedUnnamed {
+                            colors.accent.gamma_multiply(0.4)
+                        } else {
+                            colors.accent
+                        },
                     );
                 }
                 let chevron_y = if self.notes_open { -2.0 } else { 2.0 };
@@ -1124,8 +1151,7 @@ impl NoteVibe {
                     self.input = None;
                     self.focus_editor = !self.notes_open;
                 }
-                response.on_hover_text(format!("Switch note\n{title}{}",
-                    if dirty { "\nUnsaved changes" } else { "" }));
+                response.on_hover_text(format!("Switch note\n{title}\n{}", save_state.tooltip()));
                 self.more_anchor = more_rect;
                 let response = ui.put(more_rect, egui::Button::new("\u{2026}")
                     .selected(self.more_open).frame_when_inactive(self.more_open));
@@ -2054,6 +2080,15 @@ impl NoteVibe {
                 let min_height = (panel.height() - 64.0).max(80.0);
                 let cursor_before = self.editor_cursor(&ctx);
                 let tab = &mut self.tabs[self.active];
+                let gutter = if self.show_line_numbers {
+                    let lines = tab.text.bytes().filter(|&b| b == b'\n').count() + 1;
+                    ui.painter().layout_no_wrap(
+                        lines.to_string(), FontId::monospace(12.0), colors.muted,
+                    ).size().x + 20.0
+                } else {
+                    0.0
+                };
+                let column = (column - gutter).max(80.0);
                 let is_markdown = tab.meta.mode == Mode::Markdown;
                 let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
                     let job = markdown::layout_job(buffer.as_str(), is_markdown, wrap_width, highlight.as_ref(), colors, code_size);
@@ -2065,7 +2100,7 @@ impl NoteVibe {
                     .show(ui, |ui| {
                         ui.add_space(22.0);
                         let row = ui.horizontal(|ui| {
-                            ui.add_space(margin);
+                            ui.add_space(margin + gutter);
                             egui::TextEdit::multiline(&mut tab.text)
                                 .id(id)
                                 .frame(Frame::NONE)
@@ -2102,6 +2137,12 @@ impl NoteVibe {
                     output.cursor_range = Some(range);
                 }
                 output.response.context_menu(|ui| self.edit_menu(ui));
+                if self.show_line_numbers {
+                    draw_line_numbers(
+                        &ui.painter().with_clip_rect(scroll.inner_rect.intersect(ui.clip_rect())),
+                        &output.galley, output.galley_pos, colors.muted,
+                    );
+                }
                 changed = output.response.changed();
                 focused = output.response.has_focus();
                 cursor = output.cursor_range;
@@ -2659,14 +2700,33 @@ impl NoteVibe {
         if now >= self.autosave_due {
             self.autosave_due = now + Duration::from_secs(u64::from(self.autosave.seconds));
             let mut error = None;
+            let mut saved_draft = false;
             for index in 0..self.tabs.len() {
                 let tab = &self.tabs[index];
-                if tab.loaded && tab.is_dirty()
-                    && let Some(path) = tab.meta.path.clone()
-                    && !self.save_to_path(index, path)
-                {
-                    error = self.status.take();
+                if !tab.loaded || tab.save_state() != SaveState::Unsaved {
+                    continue;
                 }
+                if let Some(path) = tab.meta.path.clone() {
+                    if !self.save_to_path(index, path) {
+                        error = self.status.take();
+                    }
+                } else {
+                    let tab = &mut self.tabs[index];
+                    match tab.sync_backup() {
+                        Ok(()) => {
+                            tab.saved_rev = Some(tab.rev);
+                            saved_draft = true;
+                        }
+                        Err(e) => {
+                            let message = format!("Could not save unnamed draft {}: {e}", tab.title());
+                            startup::log(&message);
+                            error = Some(StatusMsg::error(message));
+                        }
+                    }
+                }
+            }
+            if saved_draft {
+                self.persist_now();
             }
             if let Some(error) = error {
                 self.status = Some(error);
@@ -2698,7 +2758,9 @@ impl NoteVibe {
             return;
         }
         for tab in &mut self.tabs {
-            tab.sync_backup();
+            if let Err(e) = tab.sync_backup() {
+                startup::log(&format!("backup of tab {} failed: {e}", tab.meta.id));
+            }
         }
         let mut tabs: Vec<TabMeta> = Vec::new();
         for tab in &mut self.tabs {
@@ -2721,6 +2783,7 @@ impl NoteVibe {
             design_style: self.design_style,
             autosave: self.autosave,
             ai_internet_search: self.ai_internet_search,
+            show_line_numbers: self.show_line_numbers,
             tabs,
         };
         if let Err(e) = doc::save_session(&session) {
@@ -2882,6 +2945,26 @@ fn text_label(ui: &mut Ui, text: &str, font: FontId, color: Color32) {
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
     ui.painter().galley(rect.min, galley, color);
+}
+
+fn draw_line_numbers(painter: &egui::Painter, galley: &Galley, origin: Pos2, color: Color32) {
+    let mut line = 1;
+    let mut first_row = true;
+    for row in &galley.rows {
+        let rect = row.rect().translate(origin.to_vec2());
+        if first_row && rect.bottom() >= painter.clip_rect().top()
+            && rect.top() <= painter.clip_rect().bottom()
+        {
+            painter.text(
+                pos2(origin.x - 12.0, rect.center().y), Align2::RIGHT_CENTER,
+                line.to_string(), FontId::monospace(12.0), color,
+            );
+        }
+        first_row = row.ends_with_newline;
+        if first_row {
+            line += 1;
+        }
+    }
 }
 
 fn elided(painter: &egui::Painter, text: &str, font: FontId, color: Color32, max_width: f32) -> Arc<Galley> {
@@ -3198,6 +3281,90 @@ mod tests {
         assert!(commands.iter()
             .any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "My note")));
         assert_eq!(app.tabs[0].text, "My note");
+    }
+
+    #[test]
+    fn toolbar_toggles_line_numbers_without_editing_notes() {
+        for workflow in [Workflow::WritingSheet, Workflow::RevisionBench] {
+            for style in DesignStyle::ALL {
+                let (ctx, mut app, mut frame) = headless_app();
+                app.workflow = workflow;
+                app.design_style = style;
+                app.tabs[0].text = "first\n\nlast\n".into();
+                let text = app.tabs[0].text.clone();
+                let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+                let toggle = label_center(&output, "42");
+                let off_color = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == "42" => Some(t.galley.job.sections[0].format.color),
+                    _ => None,
+                }).unwrap();
+                assert!(app.notes_anchor.right() < app.new_anchor.left());
+                click(&ctx, &mut app, &mut frame, toggle);
+                assert!(app.show_line_numbers);
+                assert!(app.persist_due.is_some());
+                let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+                for number in ["1", "2", "3", "4"] {
+                    label_center(&output, number);
+                }
+                let on_color = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == "42" => Some(t.galley.job.sections[0].format.color),
+                    _ => None,
+                }).unwrap();
+                assert_ne!(on_color, off_color);
+                assert_eq!(ctx.memory(|m| m.focused()), Some(editor_id(app.tabs[0].meta.id)));
+                click(&ctx, &mut app, &mut frame, toggle);
+                assert!(!app.show_line_numbers);
+                let output = run_frame(&ctx, &mut app, &mut frame, Vec::new());
+                assert!(!output.shapes.iter().any(|s| matches!(&s.shape,
+                    egui::Shape::Text(t) if t.galley.job.text == "1")));
+                assert_eq!(app.tabs[0].text, text);
+                assert_eq!(app.tabs[0].rev, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn gutter_tracks_logical_lines_and_clips_with_the_editor() {
+        let ctx = egui::Context::default();
+        let wrapped = format!("# Heading\n{}\n\n", "wrapped \u{1f30d} text ".repeat(12));
+        for text in ["", "\n", wrapped.as_str()] {
+            for scrolled in [false, true] {
+                let mut expected = Vec::new();
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let colors = theme::palette(&ctx);
+                    let galley = ui.painter().layout_job(markdown::layout_job(
+                        text, true, 100.0, None, colors, markdown::BODY_SIZE,
+                    ));
+                    let origin = pos2(100.0, if scrolled { -60.0 } else { 20.0 });
+                    let clip = Rect::from_min_size(
+                        Pos2::ZERO, vec2(300.0, if scrolled { 80.0 } else { galley.size().y + 40.0 }),
+                    );
+                    let painter = ui.painter().with_clip_rect(clip);
+                    draw_line_numbers(&painter, &galley, origin, colors.muted);
+                    expected = galley.rows.iter().enumerate()
+                        .filter(|(i, _)| *i == 0 || galley.rows[i - 1].ends_with_newline)
+                        .enumerate()
+                        .filter_map(|(line, (_, row))| {
+                            let rect = row.rect().translate(origin.to_vec2());
+                            (rect.bottom() >= clip.top() && rect.top() <= clip.bottom())
+                                .then_some(((line + 1).to_string(), rect.center().y))
+                        }).collect();
+                    if !scrolled {
+                        assert_eq!(expected.len(), text.bytes().filter(|&b| b == b'\n').count() + 1);
+                    }
+                });
+                let labels: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos.y + t.galley.size().y / 2.0)),
+                    _ => None,
+                }).collect();
+                assert_eq!(labels.len(), expected.len());
+                for ((label, y), (number, start)) in labels.iter().zip(&expected) {
+                    assert_eq!(label, number);
+                    assert!((y - start).abs() < 1.0);
+                }
+                output.textures_delta.clear();
+            }
+        }
     }
 
     #[test]
@@ -3588,7 +3755,7 @@ mod tests {
             label_center(&output, "NoteVibe");
             label_center(&output, "My draft");
             assert!(app.file_anchor.right() < app.notes_anchor.left());
-            assert!(app.notes_anchor.width() >= 50.0);
+            assert!(app.notes_anchor.width() >= 50.0, "notes {:?}, new {:?}", app.notes_anchor, app.new_anchor);
             assert!(app.notes_anchor.right() < app.new_anchor.left());
             assert!(app.new_anchor.right() < app.appearance_anchor.left());
             assert!(app.appearance_anchor.right() < app.more_anchor.left());
@@ -3643,7 +3810,7 @@ mod tests {
                     ..TabMeta::default()
                 }).collect();
                 run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
-                assert!(app.notes_anchor.width() >= 50.0);
+                assert!(app.notes_anchor.width() >= 50.0, "notes {:?}, new {:?}", app.notes_anchor, app.new_anchor);
                 assert!(app.notes_anchor.right() < app.new_anchor.left());
                 if size.x > 560.0 {
                     let output = run_frame_sized(&ctx, &mut app, &mut frame, Vec::new(), size);
@@ -3685,8 +3852,12 @@ mod tests {
         });
         app.tabs[0].text = "Changed\nnote".into();
         app.tabs[0].rev += 1;
-        let mut untitled = Tab::new_untitled(2);
+        let draft_id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+        let mut untitled = Tab::new_untitled(draft_id);
         untitled.text = "Untitled draft".into();
+        untitled.rev += 1;
+        untitled.sync_backup().unwrap();
         app.tabs.push(untitled);
         let mut unloaded = Tab::from_previous(TabMeta { id: 3, path: Some(path.clone()), has_backup: true, ..TabMeta::default() });
         unloaded.text = "Must not overwrite the file".into();
@@ -3694,9 +3865,11 @@ mod tests {
         let due = app.autosave_due;
         app.autosave_if_due(&ctx, due - Duration::from_millis(1));
         assert_eq!(std::fs::read(&path).unwrap(), b"Original");
+        assert_eq!(app.tabs[1].save_state(), SaveState::Unsaved);
         app.autosave.enabled = false;
         app.autosave_if_due(&ctx, due);
         assert_eq!(std::fs::read(&path).unwrap(), b"Original");
+        assert_eq!(app.tabs[1].save_state(), SaveState::Unsaved);
         app.autosave.enabled = true;
         app.autosave.seconds = 11;
         app.autosave_if_due(&ctx, due);
@@ -3705,14 +3878,23 @@ mod tests {
         assert!(!app.tabs[0].is_dirty());
         assert!(app.tabs[1].is_dirty());
         assert!(app.tabs[1].meta.path.is_none());
+        assert_eq!(app.tabs[1].save_state(), SaveState::SavedUnnamed);
+        assert_eq!(doc::load_content(&app.tabs[1].meta).unwrap().text, "Untitled draft");
         assert!(!app.tabs[2].loaded);
         assert_eq!(app.autosave_due, due + Duration::from_secs(11));
         app.tabs[0].text = "Next edit".into();
         app.tabs[0].rev += 1;
+        app.tabs[1].text.push_str(" edited");
+        app.tabs[1].rev += 1;
+        assert_eq!(app.tabs[1].save_state(), SaveState::Unsaved);
         app.autosave_if_due(&ctx, due + Duration::from_secs(10));
         assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(app.tabs[1].save_state(), SaveState::Unsaved);
         app.autosave_if_due(&ctx, due + Duration::from_secs(11));
         assert!(!app.tabs[0].is_dirty());
+        assert_eq!(app.tabs[1].save_state(), SaveState::SavedUnnamed);
+        assert_eq!(doc::load_content(&app.tabs[1].meta).unwrap().text, "Untitled draft edited");
+        doc::delete_backup(draft_id);
         std::fs::remove_file(path).unwrap();
     }
 
@@ -3728,6 +3910,26 @@ mod tests {
         let status = app.status.as_ref().unwrap();
         assert!(status.error);
         assert!(status.text.starts_with("Could not save "));
+    }
+
+    #[test]
+    fn failed_unnamed_autosave_does_not_show_a_saved_draft() {
+        let (ctx, mut app, _) = headless_app();
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+        let blocked_backup = doc::data_dir().join("tabs").join(format!("{id}.txt"));
+        std::fs::create_dir_all(&blocked_backup).unwrap();
+        app.tabs[0] = Tab::new_untitled(id);
+        app.tabs[0].text = "Keep this unnamed draft".into();
+        app.tabs[0].rev += 1;
+        app.autosave_if_due(&ctx, app.autosave_due);
+        assert_eq!(app.tabs[0].save_state(), SaveState::Unsaved);
+        assert_eq!(app.tabs[0].saved_rev, None);
+        assert!(!app.tabs[0].meta.has_backup);
+        let status = app.status.as_ref().unwrap();
+        assert!(status.error);
+        assert!(status.text.starts_with("Could not save unnamed draft "));
+        std::fs::remove_dir(blocked_backup).unwrap();
     }
 
     #[test]
