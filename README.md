@@ -220,8 +220,15 @@ checksum. This verification does not code-sign NoteVibe or remove SmartScreen wa
 
 ## Diagnostics
 
+NoteVibe uses egui's wgpu renderer by default; it does not require OpenGL or Mesa.
+On Windows, wgpu can use Direct3D 12 with a compatible hardware adapter or Microsoft's
+Basic Render Driver (CPU/software rendering), verified on Hyper-V.
+For troubleshooting, set `$env:WGPU_BACKEND = 'dx12'` before launching to restrict
+backend selection to Direct3D 12. Normal launches do not require this override.
+
 - `notevibe.exe --startup-log` appends process start → first painted frame timings to
   `%LOCALAPPDATA%\NoteVibe\startup.log` (`--exit-after-first-frame` measures and exits).
+  It also records the selected wgpu adapter and backend in `notevibe.log`.
 - `notevibe.exe --ai-selftest [formal|rewrite|shorter|"your request"]` starts the in-process
   Copilot runtime, signs in, runs two actions and prints timings.
 - `notevibe.exe --native-frame` (or `NOTEVIBE_NATIVE_FRAME=1`) uses the standard Windows title bar.

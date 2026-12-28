@@ -3368,7 +3368,7 @@ impl eframe::App for NoteVibe {
         }
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         self.persist_now();
     }
 
