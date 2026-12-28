@@ -59,7 +59,7 @@ impl Milestones {
     pub fn line(&self) -> String {
         let fmt = |value: Option<f64>| value.map_or_else(|| "?".to_owned(), |v| format!("{v:.1}"));
         format!(
-            "{} | main {} ms | window+gl {} ms | first frame {} ms",
+            "{} | main {} ms | window+renderer {} ms | first frame {} ms",
             local_timestamp(),
             fmt(self.main),
             fmt(self.window_ready),

@@ -97,6 +97,7 @@ fn main() -> ExitCode {
         .with_icon(theme::app_icon());
     let options = eframe::NativeOptions {
         viewport,
+        renderer: eframe::Renderer::Wgpu,
         centered: true,
         persist_window: false,
         // System font fallback is installed after the first frame instead (see app.rs).
@@ -113,7 +114,14 @@ fn main() -> ExitCode {
     let result = eframe::run_native(
         "NoteVibe",
         options,
-        Box::new(move |cc| Ok(Box::new(app::NoteVibe::new(cc, launch, session)))),
+        Box::new(move |cc| {
+            if launch.startup_log
+                && let Some(state) = &cc.wgpu_render_state
+            {
+                startup::log(&format!("wgpu adapter: {:?}", state.adapter.get_info()));
+            }
+            Ok(Box::new(app::NoteVibe::new(cc, launch, session)))
+        }),
     );
     match result {
         Ok(()) => ExitCode::SUCCESS,
