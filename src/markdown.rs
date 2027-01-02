@@ -179,6 +179,12 @@ pub fn fold_galley(mut galley: Arc<Galley>, hidden: &[Range<usize>]) -> Arc<Gall
             }
         } else {
             rect |= row.rect();
+            if hidden.binary_search_by_key(&offset, |range| range.start).is_ok() {
+                // Add spacing after the final wrapped heading row, outside its selection.
+                let margin = row.size.y * 0.2;
+                removed_height -= margin;
+                rect.max.y = rect.max.y.max(row.rect().max.y + margin);
+            }
             galley_mut.mesh_bounds |= row.visuals.mesh_bounds.translate(row.pos.to_vec2());
             galley_mut.num_vertices += row.visuals.mesh.vertices.len();
             galley_mut.num_indices += row.visuals.mesh.indices.len();

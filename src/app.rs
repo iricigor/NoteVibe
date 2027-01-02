@@ -4035,7 +4035,7 @@ mod tests {
             assert_eq!(folded.galley.rows[child_row].height(), 0.0);
             assert!(folded.galley.rows[child_row].visuals.mesh.is_empty());
             let peer = folded.galley.pos_from_cursor(CCursor::new(headings[3].start));
-            assert!((peer.top() - caret.bottom()).abs() < 0.5);
+            assert!((peer.top() - caret.bottom() - caret.height() * 0.2).abs() < 0.5);
             assert_eq!(app.tabs[0].text, original);
             assert_eq!(app.tabs[0].rev, 0);
             if show_line_numbers {
@@ -4171,7 +4171,7 @@ mod tests {
             let folded = markdown::fold_galley(expanded.clone(), &folds.hidden_ranges(&headings));
             assert_eq!(folded.text(), text);
             assert_eq!(folded.rows.len(), expanded.rows.len());
-            assert_eq!(folded.size().y, expanded.rows[0].height());
+            assert!((folded.size().y - expanded.rows[0].height() * 1.2).abs() < 0.01);
             assert!(expanded.size().y > folded.size().y);
             assert!(folded.rows.iter().skip(1).all(|row| {
                 row.height() == 0.0 && row.visuals.mesh.is_empty()
@@ -4179,6 +4179,43 @@ mod tests {
             assert_eq!(folded.end().index.0, text.chars().count());
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn folded_heading_margins_scale_and_follow_the_last_wrapped_row() {
+        let ctx = egui::Context::default();
+        let text = "## A long heading that wraps across rows\nbody\n## Peer\nbody\n## Last\nbody";
+        for scale in [0.6, 1.0, 2.0] {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut job = markdown::layout_job(
+                    text, true, 120.0 * scale, None, theme::palette(ui.ctx()), markdown::BODY_SIZE,
+                );
+                markdown::scale_text(&mut job, scale);
+                let expanded = ui.fonts_mut(|fonts| fonts.layout_job(job.clone()));
+                let headings = markdown::headings(text);
+                let mut folds = markdown::Folds::default();
+                for heading in &headings {
+                    folds.toggle(heading);
+                }
+                let folded = markdown::fold_galley(expanded.clone(), &folds.hidden_ranges(&headings));
+                let mut expected_top = 0.0;
+                for heading in &headings {
+                    let first = expanded.layout_from_cursor(CCursor::new(heading.start)).row;
+                    let last = expanded.layout_from_cursor(CCursor::new(heading.body.start - 1)).row;
+                    assert!((folded.rows[first].pos.y - expected_top).abs() < 0.01);
+                    for index in first..=last {
+                        assert_eq!(folded.rows[index].height(), expanded.rows[index].height());
+                        assert!((folded.rows[index].pos.y - folded.rows[first].pos.y
+                            - (expanded.rows[index].pos.y - expanded.rows[first].pos.y)).abs() < 0.01);
+                    }
+                    expected_top += expanded.rows[last].rect().bottom()
+                        - expanded.rows[first].pos.y + expanded.rows[last].height() * 0.2;
+                }
+                assert!((folded.size().y - expected_top).abs() < 0.01);
+                assert_eq!(folded.text(), text);
+                assert_eq!(ui.fonts_mut(|fonts| fonts.layout_job(job)).size(), expanded.size());
+            });
+        }
     }
 
     #[test]
